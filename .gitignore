@@ -10,9 +10,10 @@ __pycache__/
 
 # Workbench data, private deployment files and local source exports
 .multiagenter/
-/.private/
+.private/
+private/
 /dist/
-/artifacts/
+artifacts/
 /results/
 /data/
 worktrees/
@@ -21,9 +22,32 @@ receipts/
 deliveries/
 evidence/
 .multiagenter-data.json
+
+# Host-specific instructions, extensions and private replay tools
+/AGENTS.md
+.agents/
 /docs/local-workbench.md
-/p3/android-handoff*.json
-/p3/testhub.json
+/docs/project-baseline.md
+/docs/*verification.md
+/integrations/
+/p3/
+/p4/capabilities.mjs
+/p4/receipt-*
+/scripts/*-profile.mjs
+/scripts/accept-p2-links.mjs
+/scripts/inspect-run-receipt.mjs
+/scripts/verify-android-handoff.mjs
+/scripts/verify-p1-resume.mjs
+/scripts/verify-p[2-4].mjs
+/scripts/verify-p3-leases.mjs
+/test/android-handoff*.test.mjs
+/test/support/android-handoff*.mjs
+/test/delivery-archive.test.mjs
+/test/inspect-run-receipt.test.mjs
+/test/p3-*.test.mjs
+/test/p4-capabilities.test.mjs
+/test/p4-flow.test.mjs
+*.test.private.mjs
 .codex/
 .docspace-config/
 .docspace/
@@ -32,7 +56,6 @@ evidence/
 !/docspace/blueprint/.docspace/taxonomy.yml
 .aws/
 .ssh/
-*.sqlite3-journal
 *.db3
 *.db3-*
 *.sqlite
@@ -48,6 +71,8 @@ evidence/
 
 # Credentials and per-machine settings. Keep documented templates.
 .npmrc
+.netrc
+.git-credentials
 .env
 .env.*
 *.env
