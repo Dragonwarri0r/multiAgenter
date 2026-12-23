@@ -1,0 +1,24 @@
+{
+  "name": "multiagenter",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24.0.0" },
+  "scripts": {
+    "start": "node scripts/release-p1.mjs start",
+    "test": "node scripts/test-public.mjs",
+    "test:all": "node --test --test-concurrency=3 test/*.test.mjs",
+    "doctor": "node scripts/doctor.mjs",
+    "data": "node scripts/data.mjs",
+    "demo": "node examples/quick/demo.mjs",
+    "demo:multi": "node examples/multi/demo.mjs",
+    "oss:check": "node scripts/oss.mjs check",
+    "oss:audit": "node scripts/oss.mjs audit",
+    "oss:export": "node scripts/oss.mjs export",
+    "oss:verify": "node scripts/oss.mjs verify"
+  },
+  "dependencies": {
+    "@openai/codex-sdk": "0.172.0"
+  }
+}

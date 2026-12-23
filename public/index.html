@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>项目分发墙 · 研发工作台</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/workflow.js" defer></script>
+  <script src="/android-qa.js" defer></script>
+  <script src="/workspace.js" defer></script>
+  <script src="/library.js" defer></script>
+  <script src="/projects.js" defer></script>
+  <script src="/delivery.js" defer></script>
+  <script src="/execution-controls.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="masthead-inner">
+      <span class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>研发工作台</span>
+      <div class="sync-tools">
+        <span class="connection" id="connection" role="status">正在连接</span>
+        <button type="button" id="refresh" class="refresh">刷新</button>
+      </div>
+    </div>
+  </header>
+  <main class="page">
+    <div class="page-heading">
+      <div><h1>项目分发墙</h1><p class="totals" id="totals">正在读取项目与任务…</p></div>
+      <div class="page-actions">
+        <button type="button" class="secondary" id="open-workspaces">工作区</button>
+        <button type="button" class="primary" id="new-task"><span aria-hidden="true">＋</span> 新建任务</button>
+      </div>
+    </div>
+    <p id="notice" class="notice" role="status" hidden></p>
+    <section class="execution-bar" id="execution-bar" aria-label="任务调度">
+      <div class="execution-state"><span class="execution-dot" aria-hidden="true"></span><strong id="execution-state" role="status">读取调度状态…</strong><span id="execution-info"></span></div>
+      <div class="execution-commands">
+        <button type="button" id="quota-toggle" class="quota-toggle" aria-controls="board-quota" aria-expanded="false">订阅额度</button>
+        <button type="button" id="resume-execution" class="secondary" hidden>恢复调度</button>
+        <button type="button" id="stop-execution" class="stop-execution">停止全部任务</button>
+      </div>
+      <div id="board-quota" class="quota-panel" hidden>
+        <div id="board-quota-status" role="status"></div>
+        <button type="button" class="quota-toggle" id="refresh-board-quota">更新额度</button>
+      </div>
+      <p id="execution-error" class="error" role="alert" hidden></p>
+    </section>
+    <section id="missing-link" class="notice" aria-labelledby="missing-link-title" hidden>
+      <div role="status">
+        <h2 id="missing-link-title">找不到任务</h2>
+        <p>任务列表中没有此链接对应的任务。你可以继续筛选或查看其他任务。</p>
+      </div>
+      <button type="button" class="secondary" id="dismiss-missing-link">关闭提示</button>
+    </section>
+    <div class="board-tools">
+      <h2>当前工作</h2>
+      <div class="board-filters">
+        <div class="project-label">
+          <label for="project-filter">项目</label>
+          <select id="project-filter"><option value="">全部项目</option></select>
+        </div>
+        <label class="blocked-filter" for="blocked-projects-only">
+          <input id="blocked-projects-only" type="checkbox">只看阻塞项目
+        </label>
+      </div>
+    </div>
+    <p id="blocked-projects-empty" class="notice" role="status" hidden>当前范围内没有阻塞项目，可关闭‘只看阻塞项目’查看任务。</p>
+    <div class="lanes">
+      <section class="lane confirm" aria-labelledby="confirm-title">
+        <div class="lane-heading"><span class="lane-mark" aria-hidden="true"></span><h3 id="confirm-title">等我确认</h3><span class="count" id="confirm-count">—</span></div>
+        <div id="confirm-items" class="lane-items"></div>
+      </section>
+      <section class="lane active" aria-labelledby="active-title">
+        <div class="lane-heading"><span class="lane-mark" aria-hidden="true"></span><h3 id="active-title">正在推进</h3><span class="count" id="active-count">—</span></div>
+        <div id="active-items" class="lane-items"></div>
+      </section>
+      <section class="lane blocked" aria-labelledby="blocked-title">
+        <div class="lane-heading"><span class="lane-mark" aria-hidden="true"></span><h3 id="blocked-title">被什么阻塞</h3><span class="count" id="blocked-count">—</span></div>
+        <div id="blocked-items" class="lane-items"></div>
+      </section>
+    </div>
+    <section class="deliveries" aria-labelledby="delivered-title">
+      <div class="delivery-heading"><h2 id="delivered-title">已交付</h2><span class="count" id="delivered-count">—</span></div>
+      <div id="delivered-items"></div>
+    </section>
+  </main>
+
+  <dialog id="create-dialog" aria-labelledby="create-title">
+    <div class="dialog-head"><h2 id="create-title">新建任务</h2><button type="button" class="close" data-close aria-label="关闭新建任务">×</button></div>
+    <form id="create-form">
+      <div class="form-body">
+        <label>交付流程<select name="route" id="delivery-route"><option value="auto">自动 · 主 Agent 根据需求选路</option><option value="quick">快速交付 · 直接审技术方案</option><option value="standard">标准功能 · 组队、需求、设计与实施</option><option value="android-qa" disabled hidden>Android 真机验收 · AEC 测试结果恢复</option><option value="multi">工作区 · 跨工程交付与复用</option></select></label>
+        <p id="route-help" class="field-help">小改动直接审方案。涉及需求与交互取舍时，先审组队提案。</p>
+        <label id="android-handoff-toggle" class="handoff-toggle" hidden><input type="checkbox" id="android-handoff" disabled aria-controls="android-handoff-options">交接给 TestManager 真机验收</label>
+        <div id="android-handoff-options" class="handoff-options" hidden>
+          <label>试点工程<select id="android-handoff-project" disabled></select></label>
+          <label>登记设备（选填）<select id="android-handoff-serial" disabled></select></label>
+          <p id="android-handoff-options-status" class="field-help" role="status"></p>
+          <button type="button" class="qa-device-toggle" id="android-handoff-options-retry" hidden>重新读取登记</button>
+        </div>
+        <label id="task-project-field">项目名称<input name="project" type="text" placeholder="选择已有项目或输入新名称" list="project-names" required autofocus></label>
+        <datalist id="project-names"></datalist>
+        <datalist id="registered-paths"></datalist>
+        <div id="project-presets" class="library-links" hidden></div>
+        <div id="auto-bindings" class="library-links" hidden></div>
+        <label id="single-workspace">工程目录<input name="workspace" type="text" class="mono" placeholder="/path/to/git-repository" required aria-describedby="workspace-help"></label>
+        <p id="workspace-help" class="field-help">填写本机 Git 仓库的绝对路径，基线取自已提交的版本。</p>
+        <div id="project-check" role="status" hidden></div>
+        <fieldset id="multi-fields" class="ws-fields" hidden disabled>
+          <legend>工作区</legend>
+          <div class="ws-form-pair">
+            <label>选择工作区<select id="multi-workspace"><option value="">新建工作区</option></select></label>
+            <label>执行方式<select id="multi-mode"><option value="build">跨工程开发</option><option value="auto">由主 Agent 判断</option><option value="reuse">复用已验收能力</option></select></label>
+          </div>
+          <div id="multi-catalog-status" class="field-help" role="status"></div>
+          <label id="multi-driver-label">验收方式<select id="multi-driver"></select></label>
+          <div id="multi-bindings"><label>工作区名称<input id="multi-name" placeholder="默认沿用项目名称" maxlength="160"></label><div id="multi-modules"></div><button class="ws-text-action" id="add-module" type="button">＋ 添加工程</button></div>
+          <div id="multi-selected-modules"></div>
+          <label id="multi-contract-label">共享接口与约束<textarea id="multi-contract" rows="3" placeholder="写明输入、返回字段和两端都要遵守的约束。"></textarea></label>
+          <label id="multi-capability-label" hidden>已验收能力<select id="multi-capability"></select></label>
+          <label id="multi-native-label" hidden>TestManager 运行编号（选填）<input id="multi-native-run" class="mono" placeholder="run-…"></label>
+        </fieldset>
+        <label id="task-title-field">任务标题<input name="title" type="text" placeholder="这次要交付什么？" required></label>
+        <label>任务描述<textarea name="description" rows="4" placeholder="说明需要的改动，以及怎样验证结果。" required></textarea></label>
+        <details id="delivery-checks" class="ws-panel">
+          <summary>指定独立验收项 <span class="field-help">选填</span></summary>
+          <label>真机需要观察到什么<textarea id="device-checks" rows="2" placeholder="每行一项。例如，冷启动后第一条转写在 2 秒内可见"></textarea></label>
+          <p class="field-help">没有覆盖该项的独立计划时，候选会停在待验收。开发自测无法替代。</p>
+        </details>
+        <section id="task-model-fields" class="model-fields" aria-labelledby="model-choice-label">
+          <div class="model-heading"><label for="model-choice" id="model-choice-label">执行模型</label><button type="button" class="quota-toggle" id="refresh-form-quota">更新额度</button></div>
+          <select id="model-choice" aria-describedby="model-help"><option value="">由主 Agent 选择</option><option value="__manual__">手动输入模型 ID</option></select>
+          <label id="manual-model-field" hidden>模型 ID<input id="manual-model" type="text" class="mono" placeholder="填写完整模型 ID" autocapitalize="none" spellcheck="false"></label>
+          <p id="model-help" class="field-help">可在任务描述中写“本次使用 Astra”。此处手动指定的模型优先。</p>
+          <div id="form-quota-status" class="form-quota" role="status">正在读取订阅额度…</div>
+        </section>
+        <p id="android-model-note" class="field-help" hidden>真机验收按固定计划执行，无模型调用。</p>
+        <label id="library-choice" hidden>项目经验<select id="library-source"><option value="">自动匹配适用经验</option></select></label>
+        <p id="create-error" class="error" role="alert" hidden></p>
+      </div>
+      <div class="dialog-footer"><button type="button" class="secondary" data-close>取消</button><button type="submit" class="primary">提交任务</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="workspace-dialog" aria-labelledby="workspace-title">
+    <div class="dialog-head"><h2 id="workspace-title">工作区</h2><button type="button" class="close" data-close aria-label="关闭工作区" autofocus>×</button></div>
+    <div class="ws-directory" id="workspace-directory"></div>
+  </dialog>
+
+  <dialog id="task-dialog" aria-labelledby="detail-title">
+    <div id="valid-link">
+      <div class="dialog-head"><span class="detail-project" id="detail-project"></span><div class="detail-tools"><button type="button" class="stop-execution" id="detail-stop">停止全部任务</button><button type="button" class="close" data-close aria-label="关闭任务详情" autofocus>×</button></div></div>
+      <p class="detail-execution-message" role="status" id="detail-execution-message" hidden></p>
+      <div id="detail-content"></div>
+      <section id="copy-link" aria-label="复制任务链接">
+        <p id="copy-link-status" role="status"></p>
+        <div id="manual-link" hidden>
+          <label for="task-link-url">任务链接</label>
+          <textarea id="task-link-url" class="mono" rows="3" readonly></textarea>
+        </div>
+        <button type="button" class="primary" id="copy-task-link">复制任务链接</button>
+      </section>
+      <p id="action-error" class="error" role="alert" hidden></p>
+      <div class="dialog-footer" id="detail-actions"></div>
+    </div>
+  </dialog>
+</body>
+</html>

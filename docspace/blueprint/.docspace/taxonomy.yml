@@ -1,0 +1,11 @@
+docTypes:
+  prd:
+    title: 需求入口
+    template: templates/prd.md
+    defaultOwnerRole: product
+    required: true
+  delivery:
+    title: 功能文件与交付依据
+    template: templates/delivery.md
+    defaultOwnerRole: delivery
+    required: true
