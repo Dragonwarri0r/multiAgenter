@@ -4,15 +4,19 @@ import { promisify } from 'node:util';
 const run = promisify(execFile);
 
 export async function git(directory, args, signal, identity, input) {
+  return (await gitBytes(directory,args,{signal,identity,input})).toString('utf8').trim();
+}
+
+export async function gitBytes(directory, args, {signal,identity,input,maxBuffer=1024*1024}={}) {
   // Keep controller-side Git independent of the source repository's hooks and the caller's index.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
   Object.assign(env, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ALLOW_PROTOCOL: 'file', GIT_OPTIONAL_LOCKS: '0' }, identity);
   const command = run('git', ['--no-replace-objects', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args], {
-    cwd: directory, env, signal, maxBuffer: 1024 * 1024,
+    cwd: directory, env, signal, maxBuffer, encoding:'buffer',
   });
   if (input !== undefined) command.child.stdin.end(input);
   const { stdout } = await command;
-  return stdout.trim();
+  return stdout;
 }
 
 // Compare recorded trees, including deletions, independently of the checkout's current HEAD.

@@ -23,7 +23,8 @@ export function createWorkspaces(db, resolveGit, RequestError) {
       let bindings;
       try {
         bindings = await Promise.all(modules.map(async m => {
-          const { workspace, baseline, projectSource } = await resolveGit(m.path);
+          const { workspace, baseline, projectSource, bootstrap } = await resolveGit(m.path);
+          if (bootstrap) invalid('框架自举必须独立发单，不能与业务工程组队。');
           return { id:m.id, path:workspace, baseline, ...(projectSource ? {projectSource} : {}) };
         }));
       } catch (e) { invalid(e.message); }

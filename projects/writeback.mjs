@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { chmod, link, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { assertBusinessDirectory, assertStateDirectory } from '../src/adapters/storage-boundary.mjs';
 import { changedCandidateFiles, git } from '../adapters/git.mjs';
 import { conflict, executable, hash, inspect, safePath } from './manifest.mjs';
 import { readManifest } from './registry.mjs';
@@ -30,6 +31,8 @@ async function replace(root,path,old,bytes,mode) {
 }
 
 export async function writeback(stateDir,project,taskId,expectedCommit) {
+  assertStateDirectory(stateDir);
+  assertBusinessDirectory(project.source);
   const db = new DatabaseSync(join(stateDir,'tasks.sqlite'),{readOnly:true});
   let task;
   try { task = JSON.parse(db.prepare('SELECT data FROM tasks WHERE id=?').get(taskId)?.data || 'null'); }

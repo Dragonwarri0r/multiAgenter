@@ -1,3 +1,4 @@
+import { assertBusinessDirectory, assertSourceDirectory, assertStateDirectory } from '../src/adapters/storage-boundary.mjs';
 import { randomUUID } from 'node:crypto';
 import { constants, existsSync } from 'node:fs';
 import { chmod, copyFile, link, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
@@ -137,6 +138,9 @@ export async function publish(stateDir, data, expected) {
   if (!expected || expected !== data.revision) throw conflict('工程内容已变化，请重新预检并核对清单摘要。');
   if (data.changes.missing.length || data.changes.unknown.length) throw conflict('清单有缺失或未分类文件，请核对后再导入。');
   const {id,name,source,previous,version,revision,guide} = data;
+  assertStateDirectory(stateDir);
+  assertBusinessDirectory(source);
+  assertBusinessDirectory(previous);
   const root = base(stateDir,id);
   await mkdir(root,{recursive:true,mode:0o700});
   return withImportLock(stateDir,async ()=>{
@@ -207,6 +211,8 @@ async function matches(root,path,sha,full) {
 export async function check(stateDir, project, full=false, report=false) {
   const data = await readManifest(stateDir,project);
   const {source,workspace,baseline} = project;
+  assertBusinessDirectory(source);
+  assertBusinessDirectory(workspace);
   if (data.source !== source || data.baseline !== baseline || data.revision !== project.revision ||
       await realpath(source) !== source || await realpath(workspace) !== workspace)
     throw conflict('工程目录或开发基线与固定清单不一致。');
@@ -260,6 +266,9 @@ export function createProjectRegistry(stateDir,resolveGit,list) {
       ...history(project,list()),evidenceFiles}};
   }
   async function recheck(task) {
+    for (const m of task.multi?.modules || [task]) {
+      if (m.path || m.workspace) assertSourceDirectory(m.path || m.workspace);
+    }
     const sources = (task.multi?.modules || [task]).map(m=>m.projectSource).filter(Boolean);
     if (!sources.length && !existsSync(join(stateDir,'projects'))) return;
     const all = await pins(stateDir);

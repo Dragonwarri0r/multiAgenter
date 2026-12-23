@@ -9,6 +9,8 @@ import { promisify } from 'node:util';
 import { createExecutor as makeExecutor, resolveWorkspace } from '../executor.mjs';
 import { rolePrompt } from '../agents/prompts.mjs';
 import { createTurnSelector } from '../agents/task-models.mjs';
+import { exportSource } from '../scripts/oss.mjs';
+import { bootstrapVersion, deliveryFormat } from '../src/contracts/repository-policy.mjs';
 
 function createExecutor(options) {
   const readContext = async () => ({checkedAt:new Date().toISOString(), catalogAvailable:true,
@@ -67,6 +69,42 @@ function changingSdk(onPrompt) {
     return { summary: '已更新问候语' };
   });
 }
+
+test('自举从固定快照产生无业务标题的候选，宿主先检查候选再自测', async t=>{
+  const root=await mkdtemp(join(tmpdir(),'self-host-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const source=join(root,'source'),stateDir=join(root,'state');
+  await exportSource(source);
+  await git(source,'init','-q');
+  await git(source,'add','.');
+  await git(source,'commit','-qm','fixture');
+  const repo=await resolveWorkspace(source);
+  const task={...repo,id:randomUUID(),title:'Private request',description:'Update docs',modelPolicy:{requestedModel:'Sol'}};
+  let turns=0, tests=0, leak=false;
+  const client=sdk(async ({workingDirectory,sandboxMode},prompt)=>{
+    assert.ok(prompt.includes(bootstrapVersion));
+    turns++;
+    if (sandboxMode==='read-only') return {...proposed,tests:['node --check server.mjs']};
+    await writeFile(join(workingDirectory,'README.md'),leak?JSON.stringify({format:deliveryFormat}):'Example');
+    return {summary:'Revised'};
+  });
+  const executor=createExecutor({stateDir,client,testCommand:async (command,cwd,signal,opts)=>{
+    assert.equal(opts.bootstrap,bootstrapVersion);
+    tests++;
+    return {command,passed:true,output:''};
+  }});
+  const input={...repo,task,worktree:join(stateDir,'worktrees',task.id,'1')};
+  await assert.rejects(executor.plan({...input,task:{...task,bootstrap:undefined}}),/自举协议/);
+  const plan=await executor.plan(input);
+  await assert.rejects(executor.implement({...input,plan:{...plan,tests:['git push']}}),/自举自测/);
+  assert.equal(turns,1);
+  const result=await executor.implement({...input,plan});
+  assert.equal(await git(input.worktree,'log','-1','--format=%s',result.commit),'Update Multiagenter framework');
+  assert.equal(await git(source,'rev-parse','HEAD'),repo.baseline);
+  leak=true;
+  await assert.rejects(executor.implement({...input,plan,worktree:join(stateDir,'worktrees',task.id,'2')}),/业务记录/);
+  assert.equal(tests,1);
+});
 
 test('quick guidance reaches the SDK prompts for single-repository tasks only', async t => {
   const cases = [

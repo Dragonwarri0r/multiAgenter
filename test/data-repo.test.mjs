@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { git } from '../adapters/git.mjs';
 import { openTasks } from '../src/adapters/sqlite/tasks.mjs';
-import { checkData, initData, snapshotData } from '../scripts/data.mjs';
+import { checkData, checkDataIndex, initData, snapshotData } from '../scripts/data.mjs';
 
 async function setup(t) {
   const root=await realpath(await mkdtemp(join(tmpdir(),'data-repository-')));
@@ -64,6 +64,7 @@ test('业务索引仅投影已交付候选，重复归档无变化，不改本�
   await writeFile(join(dir,'debug.apk'),'ignore');
   await writeFile(join(dir,'credentials.json'),'ignore');
   await git(data,['add','--','.']);
+  assert.deepEqual(await checkDataIndex(data,source),{deliveries:2});
   const index=(await git(data,['ls-files'])).split('\n');
   assert.deepEqual(index,['.gitignore','.multiagenter-data.json','README.md',...names.map(n=>'deliveries/'+n)]);
   assert.equal(await git(source,['write-tree']),before);

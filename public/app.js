@@ -283,7 +283,7 @@ function renderDetail(task) {
   if (typeof renderDelivery === "function") renderDelivery(task,content);
   for (const source of (task.multi?.modules || [task]).map(m=>m.projectSource).filter(Boolean))
     content.append(projectPanel(source));
-  if (task.experience?.length || (task.status === "delivered" && !task.androidHandoff?.sourceId)) {
+  if (!task.bootstrap && (task.experience?.length || (task.status === "delivered" && !task.androidHandoff?.sourceId))) {
     content.append(taskLibraryPanel(task));
   }
   if (task.androidHandoff && task.route !== "android-qa") renderAndroidHandoff(task, qaTask, content, oldHandoff, field);
@@ -326,6 +326,7 @@ function renderDetail(task) {
       approved.append(timeNode(task.approvedAt));
       plan.append(approved);
     }
+    if (task.bootstrap) plan.append(element("p", "muted", "框架自举 · 只允许通用源码与合成样例。确认方案只授权生成候选和执行列出的自测。合并、归档和版本切换需另行操作。"));
     plan.append(element("p", "", task.plan.summary));
     if (task.plan.packages) renderWorkPackages(task.plan, plan, task.planVersion, task.workflow?.planInputs);
     else addList(plan, "实施步骤", task.plan.steps, true);

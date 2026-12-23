@@ -1,3 +1,4 @@
+import { assertBusinessDirectory } from '../src/adapters/storage-boundary.mjs';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
@@ -87,6 +88,8 @@ export async function preview(input) {
       !guide?.practice || !guide?.applies || !Array.isArray(guide.locations) || !guide.locations.length)
     throw conflict('请提供稳定工程 ID、名称和有适用条件的工程入口。');
   const source = await realpath(input.source), previous = await realpath(input.snapshot);
+  assertBusinessDirectory(source);
+  assertBusinessDirectory(previous);
   if ([relative(source,previous),relative(previous,source)].some(r=>r.split(sep)[0] !== '..')) throw conflict('原工程与快照必须分开。');
   if (await git(previous,['rev-parse','--show-toplevel']) !== previous || await git(previous,['status','--porcelain']))
     throw conflict('请指定干净的 Git 快照根目录。');

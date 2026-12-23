@@ -1,3 +1,4 @@
+import { checkBootstrapTests } from '../../contracts/repository-policy.mjs';
 import { execFile } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -14,13 +15,20 @@ export function codexSandboxArgs(scratch, commandArgs) {
 }
 
 // Execute the approved commands verbatim inside the CLI's OS sandbox and keep their actual output.
-export async function runTest(command, cwd, signal) {
+export async function runTest(command, cwd, signal, {bootstrap}={}) {
+  if (bootstrap) checkBootstrapTests([command]);
   const cli = codexCli();
   const scratch = await mkdtemp(join(dirname(cwd), 'selftest-tmp-'));
   const env = Object.fromEntries(['PATH', 'HOME', 'LANG', 'ANDROID_HOME', 'ANDROID_SDK_ROOT', 'JAVA_HOME']
     .filter(key => process.env[key]).map(key => [key, process.env[key]]));
   Object.assign(env, { TMPDIR: scratch, TMP: scratch, TEMP: scratch });
-  const args = codexSandboxArgs(scratch, ['/bin/sh', '-c', command]);
+  if (bootstrap) {
+    for (const key of ['ANDROID_HOME','ANDROID_SDK_ROOT','JAVA_HOME']) delete env[key];
+    Object.assign(env,{HOME:scratch,CODEX_HOME:join(scratch,'.codex'),MULTIAGENTER_DOCUMENTS:'markdown',
+      MULTIAGENTER_INTEGRATIONS:'off',npm_config_offline:'true'});
+  }
+  const args = codexSandboxArgs(scratch, bootstrap
+    ? [process.execPath,...command.split(' ').slice(1)] : ['/bin/sh', '-c', command]);
   try {
     const { stdout, stderr } = await run(cli, args, { cwd, env, signal, timeout: 300_000, maxBuffer: 4 * 1024 * 1024 });
     return { command, passed: true, output: (stdout + stderr).slice(-12_000) };

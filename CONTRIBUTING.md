@@ -15,6 +15,8 @@
 
 ## 提交前检查
 
+先读[仓库边界与自举协议](docs/architecture.md)。新工具通过宿主适配器和显式命令接入，运行层不调用归档或发布脚本。自然数据先提炼为可复用的行为描述，再独立编写合成样例。建议在已审核的克隆中安装 `npm run hooks -- framework`。暂存后用 `npm run oss:index` 单独检查 Git 对象。
+
 1. 添加最小合成测试。默认回归不使用用户目录、真实设备、访问令牌或模型账户。外部程序仅允许由可信本机配置选择。保留失败证据，缺少观察时不能自动判为通过。
 2. 新增或重命名公开文件时，显式更新 [scripts/public-files.json](scripts/public-files.json)。配置、运行记录、音频、模型、构建缓存、凭据和设备标识不得放入示例或 Git。检查 `git status --short` 和 `git diff --check`。
 3. 执行 `npm test`、`npm run oss:check`、`npm run oss:verify`。后者从临时导出树重新安装，检查受限环境中必须可用的本机端口和系统沙箱。可选设计工具单独按[设计说明](docs/openpencil.md)验证。

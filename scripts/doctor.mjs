@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
+import { assertStateDirectory } from '../src/adapters/storage-boundary.mjs';
 import { installedTools } from '../src/app/capabilities.mjs';
 import { codexCli } from '../src/adapters/codex/client.mjs';
 import { runTest } from '../src/adapters/sandbox/command.mjs';
@@ -24,12 +25,12 @@ async function succeeds(bin,args) {
   } catch { return false; } // Never emit auth or CLI output.
 }
 const state = resolve(process.env.MULTIAGENTER_STATE_DIR || '.multiagenter');
-const found = await installedTools(state);
+let found;
 record('Node.js',Number(process.versions.node.split('.')[0]) >= 24,process.version);
-const git = found.git;
-record('Git',git,git ? '可运行' : '需要 PATH 中可运行的 Git');
 let parent = state;
 try {
+  assertStateDirectory(state);
+  found=await installedTools(state);
   for (;;) {
     try {
       if (!(await stat(parent)).isDirectory()) throw new Error();
@@ -41,7 +42,14 @@ try {
     }
   }
   record('状态目录',true,parent === state ? '可读写' : '上级目录允许创建状态目录');
-} catch { record('状态目录',false,'请检查 MULTIAGENTER_STATE_DIR 及上级目录权限'); }
+} catch (error) { record('状态目录',false,error.code ? '请检查 MULTIAGENTER_STATE_DIR 及上级目录权限' : error.message); }
+if (!found) {
+  if (flags.has('--json')) console.log(JSON.stringify({ok:false,checks},null,2));
+  else console.error(checks.at(-1).detail);
+  process.exit(1);
+}
+const git = found.git;
+record('Git',git,git ? '可运行' : '需要 PATH 中可运行的 Git');
 const work = await mkdtemp(join(tmpdir(),'workbench-doctor-'));
 try {
   let db;

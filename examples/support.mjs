@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { git } from '../adapters/git.mjs';
-import { publicEnv } from '../scripts/oss.mjs';
+import { publicEnv } from '../src/adapters/isolated-env.mjs';
 
 export async function inDemo(run) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'multiagenter-demo-')));

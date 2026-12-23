@@ -62,8 +62,9 @@ test('SDK 首轮选路和选模，重启后额度用尽不启动实施，恢复�
   const dir=await mkdtemp(join(tmpdir(),'multiagenter-model-e2e-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const git=promisify(execFile);
-  await git('git',['init','--quiet',dir]);
-  await git('git',['-C',dir,'-c','user.name=Test','-c','user.email=local@example.org','commit','--allow-empty','-qm','base']);
+  const workspace=join(dir,'source');
+  await git('git',['init','--quiet',workspace]);
+  await git('git',['-C',workspace,'-c','user.name=Test','-c','user.email=local@example.org','commit','--allow-empty','-qm','base']);
   const stateDir=join(dir,'state');
   const calls=[];
   let remaining=70;
@@ -107,10 +108,10 @@ test('SDK 首轮选路和选模，重启后额度用尽不启动实施，恢复�
     }
     assert.fail(state);
   }
-  const publish=async(description,model)=>(await send('/api/tasks',{project:'Test',title:'更新文件',description,workspace:dir,model})).task;
+  const publish=async(description,model)=>(await send('/api/tasks',{project:'Test',title:'更新文件',description,workspace,model})).task;
   await boot();
   t.after(async()=>{await server.close();});
-  const first=(await send('/api/tasks',{route:'auto',description:'普通需求',workspace:dir})).task;
+  const first=(await send('/api/tasks',{route:'auto',description:'普通需求',workspace})).task;
   const plan=await waitTask(first.id,'awaiting_approval');
   assert.equal(plan.delivery.requestedRoute,'auto');
   assert.equal(plan.route,'quick');

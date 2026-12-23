@@ -3,7 +3,7 @@ import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { promisify } from 'node:util';
@@ -17,6 +17,10 @@ import {mkdirSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 export async function startServer({port,stateDir}){
+  if(stateDir.endsWith('/state') && stateDir.includes('/receipts/')) {
+    if(process.env.TEST_LIVE_STATE || process.env.MULTIAGENTER_STATE_DIR || process.env.MULTIAGENTER_INTEGRATIONS!=='off'
+        || !process.env.HOME.endsWith('/home')) throw new Error('unexpected host environment');
+  }
   mkdirSync(stateDir,{recursive:true});
   const db=new DatabaseSync(join(stateDir,'tasks.sqlite'));
   db.exec('CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,data TEXT NOT NULL)');
@@ -38,6 +42,8 @@ import {readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 const [url,out]=process.argv.slice(2);
 const hash=b=>createHash('sha256').update(b).digest('hex');
+const {tasks}=await (await fetch(url+'/api/tasks')).json();
+if(tasks.length!==1 || tasks[0].id!=='synthetic') throw new Error('preview leaked live records');
 const assets={}; let passed=false;
 for (const name of ['/','/app.js','/styles.css']){
   const bytes=await (await fetch(url+name)).text();assets[name]=hash(bytes);
@@ -49,14 +55,22 @@ if(!passed)process.exitCode=1;
 
 test('发布拒绝失败的门禁，在稳定地址切换、回滚并保留切换后新增的任务', {timeout: 60000}, async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'p1-release-')));
-  const tool = join(root, 'release.mjs'), repo = join(root, 'source'), home = join(root, 'release');
+  const tool = join(root, 'host/scripts/release-p1.mjs'), repo = join(root, 'source'), home = join(root, 'release');
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(repo, 'public'), { recursive: true });
-  await copyFile(new URL('../scripts/release-p1.mjs', import.meta.url), tool);
-  await writeFile(join(root, 'accept-p1.mjs'), gateSource);
+  for (const file of ['scripts/release-p1.mjs','adapters/git.mjs','src/contracts/repository-policy.mjs',
+    'src/adapters/isolated-env.mjs','src/adapters/git/framework.mjs','src/adapters/storage-boundary.mjs']) {
+    const out=join(root,'host',file);
+    await mkdir(dirname(out),{recursive:true});
+    await copyFile(new URL('../'+file,import.meta.url),out);
+  }
+  await writeFile(join(dirname(tool), 'accept-p1.mjs'), gateSource);
+  await mkdir(join(repo,'scripts'));
+  await writeFile(join(repo,'scripts/public-files.json'), JSON.stringify(['scripts/public-files.json','.gitignore',
+    'server.mjs','public/app.js','public/index.html','public/styles.css','package.json','package-lock.json']));
   await writeFile(join(repo, 'server.mjs'), serverSource);
   await writeFile(join(repo, '.gitignore'), 'node_modules/\n');
-  const pkg = { name: 'release-test', version: '1.0.0', private: true };
+  const pkg = { name: 'multiagenter', version: '1.0.0', private: true };
   await writeFile(join(repo, 'package.json'), JSON.stringify(pkg));
   await writeFile(join(repo, 'package-lock.json'), JSON.stringify({ ...pkg, lockfileVersion: 3, requires: true, packages: { '': pkg } }));
   await writeFile(join(repo, 'public/index.html'), 'v1');
@@ -68,7 +82,9 @@ test('发布拒绝失败的门禁，在稳定地址切换、回滚并保留切�
   await writeFile(join(repo, 'public/index.html'), 'v2');
   await git('commit','-qam','v2');
   const v2 = await git('rev-parse','HEAD');
-  const env = { ...process.env, npm_config_cache: join(root, 'cache') };
+  const marker = join(root, 'failed-start-writes.json');
+  const env = { ...process.env, npm_config_cache: join(root, 'cache'),
+    TEST_LIVE_STATE:join(home,'state'), TEST_MARKER:marker };
   const cli = async (action,...args) => JSON.parse((await exec(process.execPath, [tool, action, home, ...args], {env, timeout:20000})).stdout);
   const originalState = join(root, 'source-state');
   await mkdir(originalState);
@@ -94,7 +110,7 @@ test('发布拒绝失败的门禁，在稳定地址切换、回滚并保留切�
   assert.equal(await (await fetch(url)).text(), 'v1');
   await assert.rejects(cli('promote',repo,v1), /验收未通过/);
   assert.equal((await cli('status')).active,v1);
-  await writeFile(join(root,'accept-p1.mjs'),'throw new Error("mutated after init");');
+  await writeFile(join(dirname(tool),'accept-p1.mjs'),'throw new Error("mutated after init");');
   const upgraded = await cli('promote',repo,v2);
   assert.equal(upgraded.url,url);
   assert.notEqual(upgraded.controllerPid,started.controllerPid);
@@ -113,16 +129,15 @@ test('发布拒绝失败的门禁，在稳定地址切换、回滚并保留切�
   assert.equal(restarted.history.length,2);
 
   await t.test('外部验收通过后正式启动失败，自动恢复原版和切换前的 SQLite 记录', async () => {
-    const marker = join(root, 'failed-start-writes.json');
-    // Only the managed state triggers the startup fault. The gate exercises the same commit on its copy.
+    // Only the managed state triggers the startup fault. The gate exercises the same commit with a synthetic database.
     const failingStartup = `
-      if (stateDir === ${JSON.stringify(join(home, 'state'))}) {
+      if (stateDir === process.env.TEST_LIVE_STATE) {
         const save = db.prepare('INSERT OR REPLACE INTO tasks(id,data) VALUES(?,?)');
         save.run('imported', JSON.stringify({id:'imported',status:'blocked'}));
         save.run('startup-marker', JSON.stringify({id:'startup-marker',status:'delivered'}));
         const written = db.prepare('SELECT data FROM tasks ORDER BY id').all().map(row => JSON.parse(row.data));
         db.close();
-        writeFileSync(${JSON.stringify(marker)}, JSON.stringify(written));
+        writeFileSync(process.env.TEST_MARKER, JSON.stringify(written));
         throw new Error('simulated live controller startup failure');
       }
     `;
@@ -142,6 +157,9 @@ test('发布拒绝失败的门禁，在稳定地址切换、回滚并保留切�
     const gate = JSON.parse(await readFile(join(receiptDir, run, 'gate.json')));
     assert.equal(gate.sha, broken);
     assert.equal(gate.passed, true);
+    assert.equal(gate.mode,'synthetic');
+    assert.equal(gate.tree,await git('rev-parse',broken+'^{tree}'));
+    assert.equal(gate.snapshot.count,1);
     const writes = JSON.parse(await readFile(marker));
     assert.deepEqual(writes, [
       {id:'imported', status:'blocked'},
@@ -157,5 +175,16 @@ test('发布拒绝失败的门禁，在稳定地址切换、回滚并保留切�
     assert.deepEqual(restored.history, restarted.history);
     assert.equal(await (await fetch(url)).text(), 'v1');
     assert.deepEqual(await tasks(), originalTasks);
+  });
+
+  await t.test('混入交付数据的提交在安装和启动前被拒绝',async ()=>{
+    await mkdir(join(repo,'deliveries'));
+    await writeFile(join(repo,'deliveries','fixture.json'),'{}');
+    await git('add','--force','deliveries');
+    await git('commit','-qm','synthetic invalid candidate');
+    const invalid=await git('rev-parse','HEAD');
+    await assert.rejects(cli('promote',repo,invalid),/历史存在业务数据/);
+    assert.ok(!(await readdir(join(home,'versions'))).includes(invalid));
+    assert.equal((await cli('status')).active,v1);
   });
 });

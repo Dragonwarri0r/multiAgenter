@@ -1,3 +1,4 @@
+import { checkBootstrapTests } from '../contracts/repository-policy.mjs';
 import { createHash } from 'node:crypto';
 
 const invalid = message => { throw Object.assign(new Error(message),{status:400}); };
@@ -15,11 +16,14 @@ export function seal(contract) {
     ({id,title,method,independent,version,testIndex,testIndexes,checkerDigest}));
   return {...contract,digest:sha({version,request,route,modules,plan,definitions})};
 }
-function planDigest({id,workspace,baseline,planVersion,plan,route}) {
-  return sha({id,workspace,baseline,planVersion,route,plan});
+function planDigest({id,workspace,baseline,planVersion,plan,route,bootstrap}) {
+  return sha({id,workspace,baseline,planVersion,route,plan,bootstrap});
 }
 
 export function acceptPlan(task,actor,at) {
+  if (task.bootstrap) {
+    try { checkBootstrapTests(task.plan?.tests); } catch (error) { invalid(error.message); }
+  }
   if (!task.delivery) return undefined;
   const d = task.delivery;
   if (d.digest!==seal(d).digest) invalid('验收项与当前提案不一致。');
@@ -28,6 +32,7 @@ export function acceptPlan(task,actor,at) {
 }
 
 export function assertApproved(task) {
+  if (task.bootstrap) checkBootstrapTests(task.plan?.tests);
   if (!task.plan || !Number.isSafeInteger(task.approvedVersion) || task.approvedVersion!==task.planVersion)
     throw new Error('已确认版本与当前方案不一致。');
   const d = task.delivery;

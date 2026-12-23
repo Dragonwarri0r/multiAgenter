@@ -20,5 +20,6 @@ jobs:
         with:
           node-version: '24.14.0'
           package-manager-cache: false
+      - run: npm run oss:index
       - run: node scripts/oss.mjs check --tracked
       - run: npm run oss:verify

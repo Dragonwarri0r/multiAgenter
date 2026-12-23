@@ -9,6 +9,11 @@ import { DatabaseSync, backup } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { git as gitCommand } from '../adapters/git.mjs';
+import { frameworkBaseline } from '../src/adapters/git/framework.mjs';
+import { bootstrapVersion } from '../src/contracts/repository-policy.mjs';
+import { assertSourceDirectory, assertStateDirectory } from '../src/adapters/storage-boundary.mjs';
+import { publicEnv } from '../src/adapters/isolated-env.mjs';
 
 const exec = promisify(execFile);
 const script = fileURLToPath(import.meta.url);
@@ -46,23 +51,22 @@ async function socketPath() {
   return join(directory, sha256(await realpath(home)).slice(0, 32) + '.sock');
 }
 
-async function git(cwd, ...args) {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
-  Object.assign(env, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ALLOW_PROTOCOL: 'file' });
-  const { stdout } = await exec('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd, env });
-  return stdout.trim();
-}
+const git = (cwd,...args) => gitCommand(cwd,args);
 
-async function stage(repo, sha) {
+async function stage(repo, sha, active) {
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha || '')) throw new Error('需提供完整的 Git 提交 SHA');
-  const source = await realpath(repo);
+  const source = assertSourceDirectory(repo);
   if (await git(source, 'rev-parse', '--verify', sha + '^{commit}') !== sha) throw new Error('指定版本不是提交');
+  if (await git(source,'rev-parse','--show-toplevel')!==source || !await frameworkBaseline(source,sha))
+    throw new Error('只允许从经过检查的本体 Git 根发布。');
+  if (active) await git(source,'merge-base','--is-ancestor',active,sha);
   const finalDir = version(sha);
+  assertSourceDirectory(finalDir);
   if (!(await exists(finalDir))) {
     const directory = await mkdtemp(join(home, 'versions', '.staging-'));
     try {
       await git(directory, 'init', '--quiet', ...(sha.length === 64 ? ['--object-format=sha256'] : []));
-      await git(directory, 'fetch', '--quiet', '--', source, sha);
+      await git(directory, 'fetch', '--quiet', '--no-tags', '--', source, sha);
       await git(directory, 'checkout', '--quiet', '--detach', sha);
       // Install this exact release's lockfile with a prewarmed cache.
       await exec('npm', ['ci', '--offline', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: directory, timeout: 120000 });
@@ -103,6 +107,9 @@ async function restore(file) {
   await rename(replacement, dbFile(state));
 }
 async function initialize(repo, sha, existingState) {
+  assertStateDirectory(home);
+  assertStateDirectory(state);
+  if (existingState) assertStateDirectory(existingState);
   await mkdir(home, { recursive: true, mode: 0o700 });
   const lock = lockRelease();
   try {
@@ -137,11 +144,13 @@ async function childMain(directory, stateDir) {
   else stop();
 }
 
-async function startController(sha, directory) {
+async function startController(sha, directory, previewHome) {
+  assertStateDirectory(directory);
   await verifyVersion(sha);
   // Advanced releases may change server.mjs. Keep the publisher's runtime outside their module graph.
   const child = fork(script, ['_controller', version(sha), directory], {
     cwd: version(sha), stdio: ['ignore', 'ignore', 'inherit', 'ipc'], execArgv: [],
+    ...(previewHome ? {env:publicEnv(previewHome)} : {}),
   });
   const exited = once(child, 'exit');
   const timer = AbortSignal.timeout(20_000);
@@ -154,23 +163,35 @@ async function startController(sha, directory) {
   try {
     const ready = await Promise.race([once(child, 'message', { signal: timer }).then(([ready]) => ready),
       exited.then(([code, signal]) => { throw new Error('版本启动失败 ' + (signal || code)); })]);
-    const response = await fetch(ready.url + '/api/tasks', { signal: AbortSignal.timeout(5000) });
+    if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(ready.url)) throw new Error('控制器只能使用本机回环地址');
+    const response = await fetch(ready.url + '/api/tasks', { signal: AbortSignal.timeout(5000), redirect:'error' });
     if (!response.ok || !Array.isArray((await response.json()).tasks)) throw new Error('任务 API 未就绪');
     return { child, stop, url: ready.url };
   } catch (error) { await stop(); throw error; }
 }
 
 async function testCandidate(meta, sha) {
-  const source = dbFile(state);
-  const run = join(home, 'receipts', randomUUID());
-  const copy = join(run, 'state');
-  const snapshot = await copyDb(source, dbFile(copy));
-  idle(snapshot);
+  idle(inspectState(dbFile(state)));
   if (sha256(await readFile(gate)) !== meta.gateSha256) throw new Error('稳定端验收器已变动');
-  const receipt = { sha, stable: meta.active, gateSha256: meta.gateSha256, snapshot, passed: false };
+  const run = join(home, 'receipts', randomUUID());
+  const preview = join(run, 'state');
+  const previewHome = join(run,'home');
+  await mkdir(preview,{recursive:true,mode:0o700});
+  await mkdir(previewHome,{mode:0o700});
+  const db = new DatabaseSync(dbFile(preview));
+  try {
+    const stamp='2026-01-01T00:00:00.000Z';
+    const fixture={id:'synthetic',project:'Example',title:'Synthetic task',description:'Preview only',
+      status:'delivered',route:'quick',createdAt:stamp,updatedAt:stamp};
+    db.exec('CREATE TABLE tasks(id TEXT PRIMARY KEY,data TEXT NOT NULL)');
+    db.prepare('INSERT INTO tasks VALUES(?,?)').run(fixture.id,JSON.stringify(fixture));
+  } finally { db.close(); }
+  const snapshot = inspectState(dbFile(preview));
+  const receipt = { protocol:bootstrapVersion, mode:'synthetic', sha, stable: meta.active,
+    tree:await git(version(sha),'rev-parse','HEAD^{tree}'), gateSha256: meta.gateSha256, snapshot, passed: false };
   let service;
   try {
-    service = await startController(sha, copy);
+    service = await startController(sha, preview, previewHome);
     await exec(process.execPath, [gate, service.url, run], { cwd: dirname(gate), timeout: 120_000 });
     const checked = await readJson(join(run, 'acceptance.json'));
     if (checked.passed !== true || checked.url !== new URL(service.url).href || checked.acceptorSha256 !== meta.gateSha256) {
@@ -179,7 +200,10 @@ async function testCandidate(meta, sha) {
     for (const [route, name] of [['/', 'index.html'], ['/app.js', 'app.js'], ['/styles.css', 'styles.css']]) {
       if (checked.assets[route] !== sha256(await readFile(join(version(sha), 'public', name)))) throw new Error('浏览器所见资产与候选版本不一致 ' + route);
     }
-    if (inspectState(dbFile(copy)).digest !== snapshot.digest) throw new Error('受验候选改变了已有任务数据');
+    await service.stop();
+    if (inspectState(dbFile(preview)).digest !== snapshot.digest) throw new Error('受验候选改变了合成任务数据');
+    if (sha256(await readFile(gate)) !== meta.gateSha256) throw new Error('稳定端验收器已变动');
+    await verifyVersion(sha);
     receipt.passed = true;
   } catch (error) {
     receipt.error = String(error.stderr || error.message).slice(-1800);
@@ -211,6 +235,8 @@ const listen = (server, ...args) => new Promise((ok, fail) => { server.once('err
 const close = server => new Promise(ok => server.close(ok));
 
 async function serve(port) {
+  assertStateDirectory(home);
+  assertStateDirectory(state);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('无效端口');
   const lock = lockRelease();
   const socket = await socketPath();
@@ -239,9 +265,7 @@ async function serve(port) {
     let receipt;
     if (kind === 'promote') {
       const [repo, sha] = parameters;
-      await stage(repo, sha);
-      // Candidate must descend from the stable commit whose contract will authorize it.
-      await git(version(sha), 'merge-base', '--is-ancestor', meta.active, sha);
+      await stage(repo, sha, meta.active);
       receipt = await testCandidate(meta, sha);
       target = sha;
       if (target === meta.active) throw new Error('此版本已经激活');

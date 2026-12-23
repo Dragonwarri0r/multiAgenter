@@ -130,6 +130,7 @@ test('Git 忽略私有数据和制品，所有公开文件及配置示例均可�
   const hidden = ['.env','.env.local','.npmrc','keys/signing.key','.multiagenter/state/task.json','work.db-wal',
     'tasks.sqlite-shm','model.bin','app.apk','debug.jks','test.wav','samples/voice.onnx','docs/evidence/task.md',
     'docs/local-workbench.md','p3/testhub.json','p3/android-handoff.json','device.local.yaml',
+    'test/evidence/log.json','receipts/result.json','test/deliveries/id.json','worktrees/project/a.js','baselines/one/a.js',
     'deliveries/one.json','data/task.json','evidence/result.json','.multiagenter-data.json',
     '.codex/config.toml','.docspace-config/settings.ini','.docspace/worksets/task/index.md','docspace/blueprint/.docspace/draft.md',
     'settings/credentials.json','cloud.env','video.mov','auth.json','secrets.yml','sample.opus',

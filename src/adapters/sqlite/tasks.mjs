@@ -1,8 +1,10 @@
+import { assertStateDirectory } from '../storage-boundary.mjs';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 export function openTasks(stateDir) {
+  assertStateDirectory(stateDir);
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   // This independent lock database releases its exclusive lock even on process death.
   const lock = new DatabaseSync(join(stateDir, 'instance.sqlite'));

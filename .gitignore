@@ -15,10 +15,12 @@ __pycache__/
 /artifacts/
 /results/
 /data/
-/deliveries/
-/evidence/
-/.multiagenter-data.json
-/docs/evidence/
+worktrees/
+baselines/
+receipts/
+deliveries/
+evidence/
+.multiagenter-data.json
 /docs/local-workbench.md
 /p3/android-handoff*.json
 /p3/testhub.json

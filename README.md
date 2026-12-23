@@ -2,7 +2,7 @@
 
 Multiagenter 是一套在本机运行的研发工作台。给出 Git 工程和需求，先审方案与验收项，再由 Agent 在独立工作树实施。项目墙记录你批准的版本、执行的命令、候选提交和每项验收结果。缺少必要的独立验收时，候选保留在「待验收」。
 
-[仓库与数据边界](docs/repositories.md) · [开源执行计划](docs/oss-plan.md) · [接入跨仓验收器](docs/verifier.md) · [贡献指南](CONTRIBUTING.md) · [安全边界](SECURITY.md) · [Apache-2.0](LICENSE)
+[仓库与数据边界](docs/repositories.md) · [架构与自举协议](docs/architecture.md) · [开源执行计划](docs/oss-plan.md) · [接入跨仓验收器](docs/verifier.md) · [贡献指南](CONTRIBUTING.md) · [安全边界](SECURITY.md) · [Apache-2.0](LICENSE)
 
 ## 五分钟体验
 
@@ -87,6 +87,12 @@ npm run data -- snapshot .multiagenter
 ```
 
 将最后一条的参数换成实例实际使用的状态目录。工具只读已交付任务，按摘要写入数据仓的 `deliveries/`，不自动提交或推送。可用 `MULTIAGENTER_DATA_REPO` 指定独立仓的绝对路径。详见[数据范围与操作步骤](docs/repositories.md)。
+
+## 用工作台修改自身
+
+把本体 Git 根作为单仓工程发单，宿主会识别自举任务。自举只使用通用需求和合成测试，禁用业务经验、设备绑定和跨仓组队。确认方案只授权在隔离工作树生成候选并执行列出的自测。版本切换由维护者单独执行，预验收使用合成任务库。详见[规则、命令与审批边界](docs/architecture.md)。
+
+维护者可运行 `npm run hooks -- framework` 安装本体提交检查器。使用私有数据仓时可另行运行 `npm run hooks -- data`。两仓分别保存本地检查器，默认安装依赖不会写入 Git 钩子。
 
 ## 开发与发布
 

@@ -34,14 +34,16 @@ test('HTTP 停止通过真实 Codex SDK 终止子进程，持久阻止排队及�
     "console.log(JSON.stringify({type:'thread.started',thread_id:'offline-thread'}));",
     'setInterval(()=>{},1000);',
   ].join('\n'),{mode:0o700});
-  await command('git',['init','--quiet',root]);
-  await command('git',['-C',root,'add','offline-codex']);
-  await command('git',['-C',root,'-c','user.name=Test','-c','user.email=test@local','commit','--quiet','-m','fixture']);
+  const workspace=join(root,'source');
+  await command('git',['init','--quiet',workspace]);
+  await writeFile(join(workspace,'README.md'),'Synthetic project');
+  await command('git',['-C',workspace,'add','README.md']);
+  await command('git',['-C',workspace,'-c','user.name=Test','-c','user.email=test@local','commit','--quiet','-m','fixture']);
   const stateDir=join(root,'state'), sdk=new Codex({codexPathOverride:child});
   const executor=createExecutor({stateDir,client:sdk,selectModel:async()=>({model:'offline-test',choices:[],onThread(){}})});
   let server=await startServer({port:0,stateDir,executor,resolveWorkspace});
   t.after(async()=>{ await server?.close(); await rm(root,{recursive:true,force:true}); });
-  const task={...input,workspace:root};
+  const task={...input,workspace};
   const active=(await request(server.url,'/api/tasks',task)).data.task;
   const queued=(await request(server.url,'/api/tasks',{...task,title:'排队需求'})).data.task;
   await t.waitFor(async()=>assert.equal((await request(server.url,'/api/tasks')).data.tasks.find(row=>row.id===active.id).planThreadId,'offline-thread'));

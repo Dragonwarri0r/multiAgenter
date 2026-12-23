@@ -63,6 +63,11 @@ export function createController({ stateDir, executor: suppliedExecutor, sdkClie
     RequestError, stopSignal, runTimeoutMs, origin, services:multiServices, bindExperience });
 
   async function bindExperience(task, input) {
+    if (task.bootstrap) {
+      if (input.experienceSourceId !== undefined || input.experienceRef !== undefined)
+        throw new RequestError(409,'框架自举禁止引用业务经验。');
+      return task;
+    }
     if (input.experienceSourceId !== undefined && (typeof input.experienceSourceId !== 'string' ||
         !/^[a-f0-9-]{36}$/.test(input.experienceSourceId) || task.route === 'android-qa')) {
       throw new RequestError(400, '项目经验需要有效的来源开发任务。');
@@ -295,6 +300,7 @@ export function createController({ stateDir, executor: suppliedExecutor, sdkClie
     },
     async featureArchive(id) {
       const task = get(id);
+      if (task.bootstrap) return {archive:null};
       const archive = await loadArchive(stateDir,task);
       if (archive || task.status !== 'delivered' || task.androidHandoff?.sourceId) return {archive};
       const {applies,practice} = await describeFeature(task,get,abort.signal,stateDir);
@@ -304,6 +310,7 @@ export function createController({ stateDir, executor: suppliedExecutor, sdkClie
       ? openLibraryFile(stateDir,libraryScopes(get(id))[0],id,generation,kind) : projects.openImport(id,generation,kind),
     async archive(id,input) {
       const task = get(id);
+      if (task.bootstrap) throw new RequestError(409,'框架自举不进入业务经验库。');
       if (task.status !== 'delivered' || task.androidHandoff?.sourceId) throw new RequestError(409,'请从已交付的来源任务归档。');
       const baseVersion = input.baseVersion ?? 0;
       if (!Number.isSafeInteger(baseVersion) || baseVersion < 0) throw new RequestError(400,'经验版本无效。');
@@ -345,6 +352,8 @@ export function createController({ stateDir, executor: suppliedExecutor, sdkClie
       let repo;
       try { repo = await projects.bind(directory); }
       catch (error) { throw new RequestError(error.status || 400, error.message); }
+      if (repo.bootstrap && (route==='android-qa' || pilot || input.requireIndependentQA || input.deviceChecks))
+        throw new RequestError(409,'框架自举不能绑定业务设备或业务验收计划。');
       if (input.projectRevision && repo.projectSource?.revision !== input.projectRevision)
         throw new RequestError(409,'工程预检已过期，请重新核对基线。');
       if (repo.projectSource && (route === 'android-qa' || pilot))

@@ -1,34 +1,26 @@
 // Private delivery receipts have their own working tree, index, refs and objects.
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
+import { checkDeliveryIndex } from './git-index.mjs';
 import { git } from '../adapters/git.mjs';
-
-const framework = fileURLToPath(new URL('../',import.meta.url));
-const marker = '.multiagenter-data.json';
-const format = 'multiagenter.data/v1';
+import { dataMarker as marker, dataFormat as format, receipt } from '../src/contracts/repository-policy.mjs';
+import { assertStateDirectory, dataLocation, frameworkRoot as framework, within } from '../src/adapters/storage-boundary.mjs';
+export { dataLocation };
 const sha = value => createHash('sha256').update(value).digest('hex');
-const within = (base,path) => {
-  const rel = relative(base,path);
-  return rel !== '..' && !rel.startsWith('..'+sep) && !isAbsolute(rel);
-};
 const info = path => lstat(path).catch(error=>{
   if (error.code!=='ENOENT') throw error;
 });
-
-export function dataLocation() {
-  const configured = process.env.MULTIAGENTER_DATA_REPO;
-  if (configured && !isAbsolute(configured)) throw new Error('MULTIAGENTER_DATA_REPO 必须为绝对路径。');
-  return configured || resolve(framework,'..',basename(framework)+'-data');
-}
 
 async function separate(path,source) {
   const root = await realpath(source);
   const destination = resolve(path);
   const parent = await realpath(dirname(destination));
   const actual = join(parent,basename(destination));
+  if (within(root+'-legacy',actual) || (process.env.MULTIAGENTER_LEGACY_REPO && within(resolve(process.env.MULTIAGENTER_LEGACY_REPO),actual)))
+    throw new Error('禁止将历史归档作为数据仓。');
   if (within(root,actual) || within(actual,root)) throw new Error('数据仓和本体仓必须位于独立目录，不能相互嵌套。');
   // Refuse to put a standalone repo under a different checkout.
   for (let p=parent; ; p=dirname(p)) {
@@ -67,26 +59,14 @@ export async function checkData(path,source=framework) {
   return target;
 }
 
-function receipt(task) {
-  // Only fixed identifiers. Never copy a DB row, command, free text, or host path.
-  const route = task.route ?? 'quick';
-  const candidates = route==='multi' ? task.multi?.manifest : [{baseline:task.baseline, commit:task.candidate?.commit}];
-  const oid = value=>typeof value==='string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
-  if (task.status!=='delivered' || typeof task.id!=='string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$/.test(task.id) ||
-      !['quick','standard','multi','android-qa'].includes(route) || !Array.isArray(candidates) || !candidates.length ||
-      candidates.some(item=>!oid(item?.baseline) || !oid(item?.commit)) ||
-      (route==='multi' && (candidates.length<2 || new Set(candidates.map(item=>item.moduleId)).size!==candidates.length ||
-        candidates.some(item=>typeof item.moduleId!=='string' || !/^[a-z][a-z0-9-]{0,39}$/.test(item.moduleId)))))
-    throw new Error('交付记录缺少有效的任务、基线或候选标识。');
-  const checksum = task.candidate?.sha256;
-  return {format:'multiagenter.delivery/v1',id:task.id,route,status:task.status,
-    approvedVersion:Number.isSafeInteger(task.approvedVersion)?task.approvedVersion:null,
-    candidates:candidates.map(({moduleId,baseline,commit})=>({...(route==='multi'?{moduleId}:{}),baseline,commit})),
-    ...(typeof checksum==='string' && /^[a-f0-9]{64}$/.test(checksum)?{artifactSha256:checksum}:{})};
+export async function checkDataIndex(path,source=framework) {
+  return checkDeliveryIndex(await checkData(path,source));
 }
 
 export async function snapshotData(path,stateDir,source=framework) {
   const target = await checkData(path,source);
+  const state = assertStateDirectory(stateDir);
+  if (within(target,state) || within(state,target)) throw new Error('归档数据和运行目录不能相互嵌套。');
   const db = new DatabaseSync(join(stateDir,'tasks.sqlite'),{readOnly:true});
   let rows;
   try {
@@ -119,8 +99,9 @@ async function main([action,dir,...extra]) {
   const target=dataLocation();
   if (!extra.length && action==='init' && !dir) return initData(target);
   if (!extra.length && action==='check' && !dir) return checkData(target);
+  if (!extra.length && action==='check-index' && !dir) return checkDataIndex(target);
   if (!extra.length && action==='snapshot' && dir) return snapshotData(target,resolve(dir));
-  throw new Error('用法 npm run data -- init | check | snapshot <状态目录>');
+  throw new Error('用法 npm run data -- init | check | check-index | snapshot <状态目录>');
 }
 
 if (process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href)
