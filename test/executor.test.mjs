@@ -11,6 +11,7 @@ import { rolePrompt } from '../agents/prompts.mjs';
 import { createTurnSelector } from '../agents/task-models.mjs';
 import { exportSource } from '../scripts/oss.mjs';
 import { bootstrapVersion, deliveryFormat } from '../src/contracts/repository-policy.mjs';
+import { runTest } from '../src/adapters/sandbox/command.mjs';
 
 function createExecutor(options) {
   const readContext = async () => ({checkedAt:new Date().toISOString(), catalogAvailable:true,
@@ -84,14 +85,16 @@ test('自举从固定快照产生无业务标题的候选，宿主先检查候�
   const client=sdk(async ({workingDirectory,sandboxMode},prompt)=>{
     assert.ok(prompt.includes(bootstrapVersion));
     turns++;
-    if (sandboxMode==='read-only') return {...proposed,tests:['node --check server.mjs']};
+    if (sandboxMode==='read-only') return {...proposed,tests:[
+      'node --check server.mjs','node --test test/frame-average.test.mjs','node scripts/oss.mjs check',
+    ]};
     await writeFile(join(workingDirectory,'README.md'),leak?JSON.stringify({format:deliveryFormat}):'Example');
     return {summary:'Revised'};
   });
   const executor=createExecutor({stateDir,client,testCommand:async (command,cwd,signal,opts)=>{
     assert.equal(opts.bootstrap,bootstrapVersion);
     tests++;
-    return {command,passed:true,output:''};
+    return runTest(command,cwd,signal,opts);
   }});
   const input={...repo,task,worktree:join(stateDir,'worktrees',task.id,'1')};
   await assert.rejects(executor.plan({...input,task:{...task,bootstrap:undefined}}),/自举协议/);
@@ -103,7 +106,7 @@ test('自举从固定快照产生无业务标题的候选，宿主先检查候�
   assert.equal(await git(source,'rev-parse','HEAD'),repo.baseline);
   leak=true;
   await assert.rejects(executor.implement({...input,plan,worktree:join(stateDir,'worktrees',task.id,'2')}),/业务记录/);
-  assert.equal(tests,1);
+  assert.equal(tests,plan.tests.length);
 });
 
 test('quick guidance reaches the SDK prompts for single-repository tasks only', async t => {

@@ -1,6 +1,6 @@
 import { checkBootstrapTests } from '../../contracts/repository-policy.mjs';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { codexCli } from '../codex/client.mjs';
@@ -30,6 +30,7 @@ export async function runTest(command, cwd, signal, {bootstrap}={}) {
   const args = codexSandboxArgs(scratch, bootstrap
     ? [process.execPath,...command.split(' ').slice(1)] : ['/bin/sh', '-c', command]);
   try {
+    if (bootstrap) await mkdir(env.CODEX_HOME,{mode:0o700});
     const { stdout, stderr } = await run(cli, args, { cwd, env, signal, timeout: 300_000, maxBuffer: 4 * 1024 * 1024 });
     return { command, passed: true, output: (stdout + stderr).slice(-12_000) };
   } catch (error) {
