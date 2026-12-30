@@ -371,3 +371,79 @@ test('valid-link、missing-link：旧请求挂起仍可重试，晚到结果不�
   assert.equal(page.document.activeElement, page.card('next'));
   assert.equal(page.location.hash, '');
 });
+
+test('自动协作卡显示只读结论与改派入口，提交新要求前不能按开发方案审批',async()=>{
+  const page=loadPage();
+  const read={...task('lead','answered'),route:'auto',lead:{pending:'answer',revision:3,history:[
+    {kind:'answer',summary:'已核对影响，等待用户决定'}],assignments:[],work:[
+    {id:'w1',owner:'接口分析',goal:'查证',modules:[],state:'done',summary:'接口可复用',threadId:'read-1'}]}};
+  await page.list([read]);
+  assert.match(textOf(page.card(read.id)),/主 Agent 已答复/);
+  click(page.card(read.id));
+  const [body,actions]=details(page);
+  assert.match(body,/接口分析/);
+  assert.match(body,/已核对影响/);
+  assert.match(body,/交回主 Agent/);
+  assert.doesNotMatch(actions,/开始实施/);
+  const field=page.get('lead-note');
+  field.value='继续调查';
+  field.dispatchEvent(new Event('input'));
+  page.poll();
+  await page.list([{...read,updatedAt:'2026-11-27T01:10:00Z'}]);
+  assert.equal(page.get('lead-note').value,'继续调查');
+});
+
+test('协作记录区分同伴答疑和主 Agent 调整，能核对每段的职责与上下游',async()=>{
+  const page=loadPage();
+  const read={...task('coordination','answered'),route:'auto',lead:{pending:'answer',revision:4,work:[],
+    history:[{kind:'execution',summary:'无法同时维护两端',problems:[{owner:'开发',issue:'capability'}]},
+      {kind:'resume',summary:'调整分工',reason:'两端可以分别核验'},{kind:'answer',summary:'已核对'}],
+    assignments:[{owner:'接口开发',steps:[0],moduleId:'',boundary:'只改接口',needs:'状态码',handoff:'提供错误表',guidance:'查兼容分支'}],
+    exchanges:[{from:{id:'write-2',owner:'页面开发'},to:{id:'write-1',owner:'接口开发'},question:'失败码？',answer:'见错误表'}]}};
+  await page.list([read]);
+  click(page.card(read.id));
+  const [body]=details(page);
+  for (const detail of ['只改接口','状态码','提供错误表','查兼容分支','能力不足','两端可以分别核验',
+    '节点对话 · 1 次','页面开发 · write-2 → 接口开发 · write-1','已直接答复','失败码？','见错误表']) assert.ok(body.includes(detail),detail);
+  const dialog=()=>page.get('detail-content').querySelectorAll('details').find(box=>textOf(box).includes('节点对话'));
+  dialog().open=true;
+  page.poll();
+  await page.list([{...read,updatedAt:'2026-11-27T01:10:00Z'}]);
+  assert.equal(dialog().open,true);
+});
+
+test('实施断点按实际轮次显示选择、来源和验证结果，刷新保留展开状态',async()=>{
+  const page=loadPage();
+  const first={id:'write-1',owner:'接口开发',attempt:2,state:'done',key:'node-a',tree:'hidden-tree'};
+  const second={id:'write-2',owner:'页面开发',attempt:2,state:'draft',key:'node-b'};
+  const nodes=[first,second];
+  const history=[
+    {kind:'quick',summary:'实施两段',recovery:{state:'failed',attempt:2,prefix:[],nodes,tests:[]}},
+    {kind:'resume',summary:'重新验证',recovery:{state:'failed',attempt:4,prefix:['node-a','node-b'],acceptDraft:true,
+      reason:'环境已就绪',nodes,tests:[{passed:true},{passed:true}],review:{needsLead:true,summary:'缺少空值处理'}}},
+    {kind:'resume',summary:'调整页面',recovery:{state:'failed',attempt:6,prefix:['node-a'],reason:'保留接口',
+      nodes:[first,{...second,attempt:6,state:'done'}],tests:[{passed:true},{passed:false}],error:'页面自测失败'}},
+  ];
+  const card={...task('recovery','blocked'),route:'quick',lead:{revision:5,work:[],assignments:[],history}};
+  await page.list([card]);
+  click(page.card(card.id));
+  const log=()=>page.get('detail-content').querySelectorAll('details').find(box=>textOf(box).includes('实施断点'));
+  const body=textOf(log());
+  for (const text of ['第 4 次执行 · 选择复用 2 段（含草稿）','环境已就绪','只读复核　缺少空值处理',
+    '第 6 次执行 · 选择复用 1 段 · 未生成候选','页面自测失败','保留接口','来自第 2 次执行 · 草稿','来自第 6 次执行 · 已完成',
+    '已执行自测 2 条，通过 1 条']) assert.ok(body.includes(text),text);
+  assert.ok(body.indexOf('第 6 次执行')<body.indexOf('第 4 次执行'));
+  assert.doesNotMatch(body,/hidden-tree|node-a|已生成候选/);
+  assert.match(details(page)[0],/重试任务.*提交补充情况会使原断点失效/);
+  assert.match(details(page)[1],/重试任务/);
+  log().open=true;
+  history.push({kind:'resume',summary:'核对选择',recovery:{prefix:['node-a'],state:'rejected',error:'断点已失效'}});
+  page.poll();
+  await page.list([card]);
+  assert.equal(log().open,true);
+  assert.match(textOf(log()),/选择已拒绝.*断点已失效/);
+  history.push({kind:'resume',summary:'重新实施',recovery:{attempt:8,prefix:[],state:'running'}});
+  page.poll();
+  await page.list([card]);
+  assert.match(textOf(log()),/第 8 次执行 · 从基线开始 · 执行中/);
+});

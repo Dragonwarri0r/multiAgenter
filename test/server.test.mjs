@@ -224,3 +224,31 @@ test('实施中控制进程退出，重启后保留现场并等待手动重试',
   assert.notEqual(delivered.worktree, recovered.worktree);
   assert.deepEqual(delivered.candidate, candidate);
 });
+
+test('自动卡 HTTP 补充情况、产物确认与重复请求保护',async t=>{
+  const environment=await fixture(t);
+  let turns=0;
+  const url=await environment.start({
+    plan() {
+      if (!turns++) return {route:'answer',summary:'已核对影响'};
+      if (turns===2) return {route:'delegate',summary:'补需求',jobs:[{kind:'product',owner:'需求',goal:'明确范围'}]};
+      return {route:'quick',reason:'已有需求',...plan,observations:[]};
+    },
+    product:({version})=>({ref:'test',version,summary:'需求已整理',digest:'digest',body:'范围'}),
+  });
+  const {body:{task}}=await request(url,'/api/tasks',{route:'auto',workspace:'/repo',description:'先看影响'});
+  const path='/api/tasks/'+task.id;
+  const reply=await waitForStatus(url,task.id,'answered');
+  const note={revision:reply.lead.revision,note:'补需求'};
+  assert.equal((await request(url,path+'/replan',note)).status,200);
+  assert.equal((await request(url,path+'/replan',note)).status,409);
+  const review=await waitForStatus(url,task.id,'awaiting_approval');
+  assert.equal((await request(url,path+'/approve',{planVersion:0})).status,409);
+  const accept={revision:review.lead.revision,jobId:'w1',actor:'审阅人'};
+  assert.equal((await request(url,path+'/confirm-work',accept)).status,200);
+  assert.equal((await request(url,path+'/confirm-work',accept)).status,409);
+  const proposal=await waitForStatus(url,task.id,'awaiting_approval');
+  assert.equal(proposal.delivery.approvals[0].actor,'审阅人');
+  assert.deepEqual(proposal.plan.updates,['补需求']);
+  assert.equal(proposal.plan.inputs[0].id,'w1');
+});

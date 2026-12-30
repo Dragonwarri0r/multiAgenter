@@ -56,15 +56,16 @@ export function modelJournal(db) {
 }
 
 export function createTurnSelector({ readContext = readModelContext, journal } = {}) {
-  return async function select({task, role, signal}) {
+  return async function select({task, role, signal, job, leadTurn}) {
     signal?.throwIfAborted();
     const context = await readContext({signal});
     signal?.throwIfAborted();
     const id = task.parentTaskId || task.id;
     const requested = task.modelPolicy?.requestedModel;
     const lead = journal?.recommendation(id);
-    const choice = chooseModel({context, requestedModel:requested, recommendedModel:lead?.model});
-    const entry = {id:randomUUID(), role, moduleId:task.moduleId, ...choice, at:new Date().toISOString(),
+    const deciding = leadTurn || (task.lead && ['selectWorkspaceAction','proposeWorkspace'].includes(role));
+    const choice = chooseModel({context, requestedModel:requested, recommendedModel:deciding ? undefined : lead?.model});
+    const entry = {id:randomUUID(), role:leadTurn ? 'lead' : role, moduleId:task.moduleId, workId:job?.id, owner:job?.owner, ...choice, at:new Date().toISOString(),
       checkedAt:context.checkedAt, remainingPercent:context.quota.remainingPercent, quotaStatus:context.quota.status,
       ...(choice.source === 'lead' && lead ? {reason:lead.reason} : {})};
     const leader = ['selectWorkspaceAction','proposeWorkspace','proposeTeam'].includes(role) ||

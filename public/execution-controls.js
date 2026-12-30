@@ -185,7 +185,7 @@ const modelRoles = {
   lead:"主 Agent", routing:"路由", plan:"技术方案", implement:"实施", product:"产品", design:"设计", integration:"集成",
   verification:"独立验收", selfTest:"自测", reviseWorkspaceAcceptance:"验收项修订", reviewIntegration:"集成审阅",
   proposeWorkspace:"工作区组队", selectWorkspaceAction:"工作区路由",
-  proposeTeam:"组队提案",
+  proposeTeam:"组队提案", inspect:"只读查证", clarify:"同伴答疑", review:"提交前复核",
 };
 const modelSources = {user:"用户指定", lead:"主 Agent 决定", quota:"按额度选择"};
 
@@ -203,7 +203,7 @@ function taskModelAudit(task, expanded) {
   if (!runs.length) box.append(element("p", "quota-caption", "尚无模型调用记录。"));
   for (const run of [...runs].reverse()) {
     const row = element("div", "model-run");
-    const role = [modelRoles[run.role] || run.role || "Codex",run.moduleId].filter(Boolean).join(" / ");
+    const role = [modelRoles[run.role] || run.role || "Codex",run.moduleId,run.workId,run.owner].filter(Boolean).join(" / ");
     row.append(element("strong", "", role + " · " + run.model));
     const info = [modelSources[run.source] || run.source, Number.isFinite(run.remainingPercent) ? "调用前剩余 " + run.remainingPercent + "%" : null];
     if (run.at) info.push(timeNode(run.at).textContent);

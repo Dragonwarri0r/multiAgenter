@@ -152,6 +152,7 @@ export function createRequestHandler({stateDir, controller, readContext = readMo
         const [, , , taskId, , kind, version] = path.split('/');
         const task = controller.get(taskId);
         const records = task.workflow ? [task.workflow.product.artifact, task.plan?.document, ...task.workflow.history.map(h => h.artifact?.document)] : [];
+        for (const j of task.lead?.work || []) if (j.kind==='product') records.push(j.artifact);
         const pinned = records.find(doc => doc?.kind === kind && doc.version === Number(version));
         if (!pinned) throw new RequestError(404, '没有这版文档。');
         const doc = await readRequirement({stateDir,taskId,kind,version:Number(version),expectedDigest:pinned.digest});
@@ -161,6 +162,7 @@ export function createRequestHandler({stateDir, controller, readContext = readMo
         const [, , , taskId, , version, kind] = path.split('/');
         const task = controller.get(taskId);
         const designs = task.workflow ? [task.workflow.design.artifact, ...task.workflow.history.filter(h => h.stage === 'design').map(h => h.artifact)] : [];
+        for (const j of task.lead?.work || []) if (j.kind==='design') designs.push(j.artifact);
         if (!designs.some(art => art?.version === Number(version))) throw new RequestError(404, '没有这版设计稿。');
         try {
           const file = await readDesignAsset({stateDir,taskId,version:Number(version),kind});
@@ -169,10 +171,11 @@ export function createRequestHandler({stateDir, controller, readContext = readMo
           res.end(file.bytes ?? file);
         } catch (e) { if (e.code === 'ENOENT') throw new RequestError(404, '设计文件尚未就绪。'); throw e; }
       } else {
-        const match = path.match(/^\/api\/tasks\/([0-9a-f-]+)\/(approve|retry|confirm|revise-design|revise-contract|refresh-acceptance|retest-integration)$/);
+        const match = path.match(/^\/api\/tasks\/([0-9a-f-]+)\/(approve|retry|confirm|confirm-work|replan|revise-design|revise-contract|refresh-acceptance|retest-integration)$/);
         if (!match || req.method !== 'POST') throw new RequestError(404, '没有这个接口。');
         const input = await readInput(req);
         const actions = { approve: () => controller.approve(match[1], input.planVersion, input.actor), retry: () => controller.retry(match[1]),
+          replan: () => controller.replan(match[1],input), 'confirm-work': () => controller.confirmWork(match[1],input),
           'retest-integration': () => controller.retestIntegration(match[1],input.runId),
           'refresh-acceptance': () => controller.refreshWorkspaceAcceptance(match[1]),
           'revise-contract': () => controller.reviseContract(match[1],input),

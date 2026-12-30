@@ -26,6 +26,8 @@
 
 ## 目标目录与依赖
 
+下表描述目标布局。当前代码入口和仍保留的兼容路径见[运行结构与流程选择](architecture.md#运行结构)。
+
 ```text
 server.mjs                 保持 startServer 入口及受管版本切换
 src/
@@ -122,6 +124,7 @@ docs/                      入门、架构、扩展、迁移和运行边界
 | --- | --- | --- |
 | OSS-1 | 导出夹带额外文件、硬链接、密钥模式或未列入清单的目录。Git 忽略规则误伤公开模板 | [公开边界测试](../test/oss.test.mjs)与 `oss:audit` |
 | OSS-2 | 重启后按已变化的命令实施、候选漏跑测试、队列改写缺驱动的任务、工作集格式标识丢失后改用别的工具 | [交付测试](../test/delivery.test.mjs)、[执行测试](../test/executor.test.mjs)和[运行时测试](../test/public-runtime.test.mjs) |
+| OSS-2 | 未确认产物进入方案、改派越过批准步骤、失效断点被采纳、复用后漏跑验证 | [主 Agent 协调](../test/lead.test.mjs)、[断点恢复](../test/recovery.test.mjs)和[任务详情](../test/task-links.test.mjs) |
 | OSS-3 | 工具版本不符、显式文档配置无效、标准流程缺设计工具时仍显示可用。默认测试与演示沿用本机登录目录 | `npm run doctor`、[运行时测试](../test/public-runtime.test.mjs)和两套演示 |
 | OSS-4 | 未知输出版本、重复检查标识、异常退出却宣告通过、来源候选被换、审阅恢复时借用其他回执 | [通用验收测试](../test/p4-generic-gate.test.mjs)及[协议说明](verifier.md) |
 | OSS-5 | 许可正文不完整、依赖源失配、CI 引用浮动版本、索引文件或内容与审核对象不同 | [维护者发布检查](../CONTRIBUTING.md#维护者发布检查)及独立仓的 `node scripts/oss.mjs check --tracked` |
@@ -132,4 +135,6 @@ docs/                      入门、架构、扩展、迁移和运行边界
 
 已落地的拆分见 [队列](../src/core/queue.mjs)、[审批与验收](../src/core/acceptance.mjs)、[快速流程](../src/workflows/quick.mjs)、[能力检查](../src/app/capabilities.mjs)、[验收器契约](../src/contracts/verifier.mjs)和 [Markdown 存储](../src/adapters/local-docs/markdown.mjs)。Git、SQLite、模型会话和命令沙箱已放入 `src/adapters/`。保留 `server.mjs`、`controller.mjs` 和 `executor.mjs` 的原有入口。标准流程、多仓流程和工程登记仍分别位于 `p2/`、`p4/` 和 `projects/`。后续可按模块逐步迁移，每次迁移先验证旧接口和历史数据。
 
-真实模型推理、真机联调、其他操作系统及托管 CI 尚未在本轮验证。公开回归跳过需本机 OpenPencil 的实物渲染用例，原仓完整回归单独执行它。发布前还需按[贡献指南](../CONTRIBUTING.md)确认版权和第三方权利、私密反馈入口、托管位置及发布版本。旧 Git 历史不在本次发布范围内。
+自动任务的[主 Agent 流程](../src/workflows/lead.mjs)使用[角色与决策格式](../src/roles/lead.mjs)和[节点协作规则](../src/core/coordination.mjs)。自动单仓快速流程的[恢复规则](../src/core/recovery.mjs)只决定可复用的范围，[Git 适配器](../src/adapters/git/recovery.mjs)负责保存和还原。实施断点只保存在本机状态目录，公开回归使用临时 Git 仓和合成任务。
+
+[公开 CI](https://github.com/Dragonwarri0r/multiAgenter/actions/workflows/ci.yml) 在 macOS 上检查 Git 索引、跟踪文件和历史，并在独立目录验证公开源码。公开回归跳过需本机 OpenPencil 的实物渲染用例，原仓完整回归单独执行它。真实模型推理、真机联调和其他操作系统需另行验证。发布版本前还需按[贡献指南](../CONTRIBUTING.md)确认版权和第三方权利、私密反馈入口及版本号。旧 Git 历史不在公开范围内。

@@ -3,6 +3,8 @@ import { readRequirement, saveRequirement } from './docspace.mjs';
 import { saveDesign, readDesignAsset } from './design.mjs';
 import { createHash } from 'node:crypto';
 import { rolePrompt } from '../agents/prompts.mjs';
+import { feedbackSchema } from '../src/roles/lead.mjs';
+import { pendingQuestion } from '../src/core/coordination.mjs';
 
 const string = { type: 'string' };
 const array = items => ({ type: 'array', items });
@@ -15,6 +17,7 @@ const designSchema = object({ summary: string, screens: array(object({
   id: string, title: string, layout: { type: 'string', enum: ['detail', 'modal', 'banner'] },
   heading: string, body: string, action: string,
 })) });
+const delegated = (args,schema)=>args.job ? object({...schema.properties,...feedbackSchema.properties}) : schema;
 const brief = task => '项目：' + task.project + '\n需求：' + task.title + '\n' + task.description + '\n已绑定 Git 基线：' + task.baseline;
 
 export function standardRoles(stateDir, turn) {
@@ -36,9 +39,10 @@ export function standardRoles(stateDir, turn) {
       const { task, version, signal } = args;
       const result = await turn(args, [
         rolePrompt.product,
-        '依据已确认的组队提案，在绑定工程上编写可确认的中文需求。body 使用紧凑 Markdown。',
-        brief(task), '已批准的组队：' + JSON.stringify(task.workflow.team.artifact),
-      ].join('\n'), productSchema);
+        (args.job ? '依据本次委托' : '依据已确认的组队提案')+'，在绑定工程上编写可确认的中文需求。body 使用紧凑 Markdown。',
+        brief(task), ...(args.job ? [] : ['已批准的组队：' + JSON.stringify(task.workflow.team.artifact)]),
+      ].join('\n'), delegated(args,productSchema));
+      if (args.job && pendingQuestion(result)) return result;
       const doc = await saveRequirement({ stateDir, taskId: task.id, version, title: task.title, body: result.body, signal });
       return { ...doc, summary: result.summary };
     },
@@ -50,9 +54,10 @@ export function standardRoles(stateDir, turn) {
         : ['给每个可单独验收的交互状态创建一个 screen，id 是稳定的小写英文标识。遵守需求指定的分区名及初稿呈现方式。'];
       const result = await turn(args, [
         rolePrompt.design,
-        '与产品并行输出可编辑稿规格。每个 screen 都有简短的中文状态名 title、界面标题 heading、正文 body、按钮 action，以及布局 detail/modal/banner。采用实际界面文案。summary 说明本次交付或修订的差异。',
-        brief(task), '已批准的组队：' + JSON.stringify(task.workflow.team.artifact), ...instructions,
-      ].join('\n'), designSchema);
+        (args.job ? '按委托' : '与产品并行')+'输出可编辑稿规格。每个 screen 都有简短的中文状态名 title、界面标题 heading、正文 body、按钮 action，以及布局 detail/modal/banner。采用实际界面文案。summary 说明本次交付或修订的差异。',
+        brief(task), ...(args.job ? [] : ['已批准的组队：' + JSON.stringify(task.workflow.team.artifact)]), ...instructions,
+      ].join('\n'), delegated(args,designSchema));
+      if (args.job && pendingQuestion(result)) return result;
       if (!result.screens.length || new Set(result.screens.map(s => s.id)).size !== result.screens.length) {
         throw new Error('设计屏幕为空或标识重复。');
       }

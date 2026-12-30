@@ -6,8 +6,17 @@ const utf8 = new TextDecoder('utf-8',{fatal:true});
 const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const limit = 16*1024*1024;
 
+export function verifyFrameworkTree(directory, tree, signal, tests) {
+  return checkTree(directory,tree,signal,{tests});
+}
+
+// A later writer may update the manifest. Only checkpoints defer set equality.
+export function verifyFrameworkCheckpoint(directory, tree, signal) {
+  return checkTree(directory,tree,signal,{checkpoint:true});
+}
+
 // Read the actual index tree or commit using the host's policy. Never load modules from the candidate.
-export async function verifyFrameworkTree(directory, tree, signal, tests) {
+async function checkTree(directory, tree, signal, {tests,checkpoint}) {
   if (!oid.test(tree)) throw new Error('本体检查需要固定的 Git 对象。');
   const listing=await gitBytes(directory,['ls-tree','--full-tree','-rlz',tree],{signal});
   let total=0;
@@ -37,7 +46,7 @@ export async function verifyFrameworkTree(directory, tree, signal, tests) {
   }
   const list=JSON.parse(contents.get(manifest) || 'null');
   validateManifest(list);
-  if (files.length!==list.length || list.some(name=>!contents.has(name)))
+  if (!checkpoint && (files.length!==list.length || list.some(name=>!contents.has(name))))
     throw new Error('本体 Git 树必须与公开清单逐项相符。');
   if (tests) checkBootstrapTests(tests,contents);
   const pkg=checkDependencies(contents);

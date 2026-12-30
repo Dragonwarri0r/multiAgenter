@@ -18,7 +18,11 @@ export function createExecutionControl(db, RequestError) {
     checkWrite() { scope.getStore()?.throwIfAborted(); },
     get paused() { return stoppedAt !== null; },
     snapshot(busy) { return {paused:stoppedAt !== null, stopping:stoppedAt !== null && busy, stoppedAt, affected}; },
-    run(action) { signal().throwIfAborted(); return scope.run(generation.signal, action); },
+    run(action, extra) {
+      const current = signal();
+      current.throwIfAborted();
+      return scope.run(extra ? AbortSignal.any([current,extra]) : current, action);
+    },
     stop(markTasks) {
       if (stoppedAt) return;
       const at = new Date().toISOString();

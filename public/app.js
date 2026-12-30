@@ -22,7 +22,7 @@ const statusNames = {
   blocked: "执行受阻",
 };
 const laneDefinitions = [
-  { id: "confirm", statuses: ["awaiting_approval"], empty: "暂无待确认方案" },
+  { id: "confirm", statuses: ["awaiting_approval","answered"], empty: "暂无待确认方案" },
   { id: "active", statuses: ["queued", "planning", "implementing"], empty: "暂无进行中的任务" },
   { id: "blocked", statuses: ["blocked","pending_acceptance"], empty: "当前没有阻塞任务" },
 ];
@@ -60,6 +60,9 @@ function describeError(error) {
 }
 
 function statusLabel(task) {
+  if (task.lead?.pending && task.status !== "blocked") {
+    return ({decide:"主 Agent 规划中",batch:"协作中",review:"待确认工作成果",answer:"主 Agent 已答复"})[task.lead.pending];
+  }
   if (task.status === "pending_acceptance") return statusNames.pending_acceptance;
   if (task.multi) return workspaceStatus(task);
   if (task.route === "android-qa") return androidQaStatus(task);
@@ -109,16 +112,16 @@ function card(task) {
   node.dataset.task = task.id;
   const title=displayTitle(task);
   node.append(element("span", "task-title", title));
-  if (task.delivery && typeof deliveryLine==='function') node.append(deliveryLine(task));
+  if (task.delivery && task.status!=='answered' && typeof deliveryLine==='function') node.append(deliveryLine(task));
   else if (task.projectSource) node.append(element("span","source-tag",projectSummary(task.projectSource)));
   const autoTitle=task.delivery?.requestedRoute==='auto' && task.description?.startsWith(task.title);
   const summary = task.status === "blocked" ? describeError(task.error) :
-    (task.plan?.summary || (autoTitle ? '' : task.description));
+    (task.lead?.history.at(-1)?.summary || task.plan?.summary || (autoTitle ? '' : task.description));
   if (summary) node.append(element("span", "card-summary", summary));
-  if (task.multi) node.append(element("span", "ws-handoff", workspaceHandoff(task)));
+  if (task.multi && !task.lead?.pending) node.append(element("span", "ws-handoff", workspaceHandoff(task)));
   const meta = element("span", "card-meta");
   let label = statusLabel(task);
-  if (!task.multi && task.route !== "android-qa" && task.status === "awaiting_approval" && (!task.workflow || task.workflow.phase === 'plan')) label = '审阅方案 v' + task.planVersion + ' →';
+  if (!task.lead?.pending && !task.multi && task.route !== "android-qa" && task.status === "awaiting_approval" && (!task.workflow || task.workflow.phase === 'plan')) label = '审阅方案 v' + task.planVersion + ' →';
   if (task.status === "blocked" && task.route !== "android-qa" && !task.multi) label = "查看阻塞原因 →";
   meta.append(element("strong", "", label), timeNode(task.updatedAt));
   node.append(meta);
@@ -270,6 +273,8 @@ function renderDetail(task) {
   const title = element("h2", "", displayTitle(task));
   title.id = "detail-title";
   const content = byId("detail-content");
+  const openCoordination=task.lead && new Set([...content.querySelectorAll('details')]
+    .filter(box=>box.open && box.dataset.leadKey).map(box=>box.dataset.leadKey));
   const field = document.activeElement;
   const modelDetails = task.modelPolicy || task.modelRuns?.length ? content.querySelector(".model-audit") : null;
   const workspaceView = task.multi && rememberWorkspaceView(content);
@@ -280,7 +285,13 @@ function renderDetail(task) {
   const description = section("任务描述");
   description.append(element("p", "", task.description));
   content.replaceChildren(title, element("p", "detail-status", statusLabel(task)), description);
-  if (typeof renderDelivery === "function") renderDelivery(task,content);
+  if (task.lead) renderLead(task,content,openCoordination);
+  if (field?.id==='lead-note' && byId('lead-note')) {
+    const next=byId('lead-note');
+    next.focus({preventScroll:true});
+    next.setSelectionRange(field.selectionStart,field.selectionEnd);
+  }
+  if (task.status!=='answered' && typeof renderDelivery === "function") renderDelivery(task,content);
   for (const source of (task.multi?.modules || [task]).map(m=>m.projectSource).filter(Boolean))
     content.append(projectPanel(source));
   if (!task.bootstrap && (task.experience?.length || (task.status === "delivered" && !task.androidHandoff?.sourceId))) {
@@ -328,6 +339,21 @@ function renderDetail(task) {
     }
     if (task.bootstrap) plan.append(element("p", "muted", "框架自举 · 只允许通用源码与合成样例。确认方案只授权生成候选和执行列出的自测。合并、归档和版本切换需另行操作。"));
     plan.append(element("p", "", task.plan.summary));
+    if (task.lead && task.plan.updates?.length) addList(plan,"本版纳入的补充要求",task.plan.updates,false);
+    const prior=task.lead && task.delivery?.history.findLast(item=>item.stage==='plan' && item.plan);
+    if (prior && task.status==='awaiting_approval') {
+      const diff=element('details','review-node');
+      diff.append(element('summary','','与上一版对照 · v'+prior.version+' → v'+task.planVersion));
+      for (const [key,title] of [['steps','步骤'],['tests','自测命令']]) {
+        const before=prior.plan[key], after=task.plan[key];
+        const removed=before.filter(item=>!after.includes(item));
+        const added=after.filter(item=>!before.includes(item));
+        if (removed.length) addList(diff,'移除的'+title,removed,false);
+        if (added.length) addList(diff,'新增的'+title,added,false);
+      }
+      diff.append(element('p','field-help','原方案 · '+prior.plan.summary));
+      plan.append(diff);
+    }
     if (task.plan.packages) renderWorkPackages(task.plan, plan, task.planVersion, task.workflow?.planInputs);
     else addList(plan, "实施步骤", task.plan.steps, true);
     addList(plan, "自测计划", task.plan.tests, false);
@@ -359,7 +385,7 @@ function renderDetail(task) {
     content.append(history);
   }
   const actions = byId("detail-actions");
-  const action = task.status === "awaiting_approval" && (!task.workflow || task.workflow.phase === 'plan') ? "approve" :
+  const action = task.status === "awaiting_approval" && !task.lead?.pending && (!task.workflow || task.workflow.phase === 'plan') ? "approve" :
     task.status === "blocked" && !task.androidHandoff && !task.candidate ? "retry" : null;
   actions.replaceChildren();
   actions.hidden = !action;
@@ -383,10 +409,11 @@ async function runAction(task, action, input) {
   try {
     const body=input ?? (action === "approve" ? { planVersion: task.planVersion } : {});
     const actor=task.delivery && byId("delivery-actor")?.value?.trim();
-    if (actor && ['approve','confirm','revise-design','acceptance'].includes(action)) body.actor=actor;
+    if (actor && ['approve','confirm','confirm-work','revise-design','acceptance'].includes(action)) body.actor=actor;
     await api("/api/tasks/" + encodeURIComponent(task.id) + "/" + action, body);
     const messages = {acceptance:"已更新验收项，保留原候选和未受影响的结论。",approve:task.multi ? "已确认工作区方案 v" + task.planVersion + "。" : "已确认方案 v" + task.planVersion + "，任务已交给开发 Agent。", retry:"已提交重试。", confirm:"已记录本版确认。", 'revise-design':"已提交设计改版。", 'revise-contract':"已提交接口变更，工作台将重新核对受影响的工作线。", 'retest-integration':"已保存上轮审阅记录，正在以同一批候选重新验收。"};
-    showMessage(byId("notice"), messages[action], "success");
+    if (action==='replan') leadDrafts.delete(task.id);
+    showMessage(byId("notice"), messages[action] || (action==='replan'?'已交回主 Agent。':'已确认本次工作成果。'), "success");
     if (["approve", "retry"].includes(action) && taskDialog.open && selectedId === task.id &&
         !(action === "retry" && task.androidHandoff)) taskDialog.close();
   } catch (error) {

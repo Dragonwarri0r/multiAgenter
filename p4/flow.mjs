@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { assertCandidate } from '../src/core/acceptance.mjs';
+import { coordinate, logExchange, participant, requireResolution } from '../src/core/coordination.mjs';
 import { join } from 'node:path';
 import { contractParts, digest, lineContract, workspaceGraph } from './graph.mjs';
 import { defaultDriver, driverById, driverChoices, matchesModules, publishedCapabilities } from './registry.mjs';
 import { createWorkspaces } from './workspaces.mjs';
+import { applyLeadDecision, leadReturn, newLead } from '../src/workflows/lead.mjs';
+import { groupWorkspaceWork } from './roles.mjs';
 
 const stamp = () => new Date().toISOString();
 const documentApi = () => import('./documents.mjs');
@@ -84,14 +87,46 @@ export function createMultiFlow({ db, get, list, save, schedule, executor, resol
     return { task:moduleTask, workspace:line?.repairBase?.workspace || module.path,
       baseline:line?.repairBase?.commit || module.baseline, signal, onThread };
   }
-  function context(task, line, parts) {
+  function context(task, line, parts,planning=false) {
+    const transfers=task.lead && task.multi.proposal?.exchanges?.filter(e=>[e.provider,e.consumer].includes(line.moduleId));
     return [task.description, '工作线：' + line.moduleId + '；负责人：' + line.owner, line.objective,
       '只对本工程实施。共享接口以本轮以下固定条款为准。', lineContract(parts, line.moduleId),
+      ...(transfers?.length ? ['本工程交接 '+JSON.stringify(transfers)] : []),
+      ...(planning && line.revisionNote ? ['主 Agent 提出的修订：'+line.revisionNote] : []),
       ...(line.feedback ? ['独立验收退回：' + line.feedback] : [])].join('\n\n');
+  }
+  function teamFor(task,line,parts,signal) {
+    if (!task.lead) return;
+    const member=l=>{
+      const describe=key=>l.contributors?.map(c=>c[key]).filter(Boolean).join('、').slice(0,1000);
+      return participant({id:'line-'+l.moduleId,owner:l.owner,moduleId:l.moduleId,goal:l.objective,
+        boundary:describe('boundary'),needs:describe('needs'),handoff:describe('handoff'),guidance:describe('guidance')});
+    };
+    return {
+      self:member(line),peers:task.multi.lines.filter(l=>l.moduleId!==line.moduleId).map(member),signal,
+      reply:executor.clarify && ((peer,question,from)=>{
+        const target=task.multi.lines.find(l=>l.moduleId===peer.moduleId);
+        const module=task.multi.modules.find(m=>m.id===target.moduleId);
+        // Never read the parallel writer's mutable worktree or another line's private clauses.
+        const args=argsFor(task,module,signal,undefined,context(task,target,parts));
+        return executor.clarify({...args,peer,question,from});
+      }),
+      onExchange:exchange=>{
+        const latest=getMulti(task.id);
+        logExchange(latest,exchange);
+        persist(latest);
+      },
+    };
   }
   function waitForReview(id, phase, summary) {
     const task = getMulti(id);
     task.multi.phase = phase;
+    if (task.lead) {
+      // A previous intake question must not be able to resume past this new approval.
+      task.lead.resume=null;
+      task.lead.revision++;
+      task.lead.history.push({kind:phase,summary,at:stamp()});
+    }
     history(task.multi, 'review_requested', { phase, revision:task.multi.revision });
     return persist(task, { status:'awaiting_approval', planVersion:task.planVersion + 1, approvedVersion:null,
       plan:{ summary, steps:task.multi.lines.map(l => l.owner + ' · ' + l.objective), tests:task.multi.acceptanceRevision?.acceptance || task.multi.proposal.acceptance } });
@@ -113,10 +148,15 @@ export function createMultiFlow({ db, get, list, save, schedule, executor, resol
         }
         drivers.push({id:choice.id,title:choice.title,gate});
       }
-      if (!drivers.length && !capabilities.length) throw new Error('工作区没有可用的独立验收入口或已发布能力。');
+      if (!task.lead && !drivers.length && !capabilities.length) throw new Error('工作区没有可用的独立验收入口或已发布能力。');
       const decision = await executor.selectWorkspaceAction({task,modules:m.modules,capabilities,drivers,
         workspace:task.workspace,baseline:task.baseline,signal,nativeRunId:m.nativeRunId,
         onThread:threadId => update(task.id,current => { current.routingThreadId=threadId; })});
+      if (task.lead && ['delegate','answer'].includes(decision.mode)) {
+        const latest=getMulti(task.id);
+        latest.planThreadId=latest.multi.routingThreadId;
+        return persist(latest,applyLeadDecision(latest,{...decision,route:decision.mode}));
+      }
       const reuse = decision.mode === 'reuse';
       const source = reuse && capabilities.find(c => c.id === decision.capabilityId && c.sourceTaskId === decision.sourceTaskId);
       const choice = drivers.find(d => d.id === decision.capabilityId);
@@ -146,6 +186,7 @@ export function createMultiFlow({ db, get, list, save, schedule, executor, resol
         baseline:task.baseline, modules:m.modules, mode:m.mode, contract, capabilities, exchanges:definition?.exchanges || [], signal,
         onThread:threadId => update(task.id, data => { data.leadThreadId = threadId; }) });
       const selected = capabilities.find(c => c.id === proposal.capabilityId);
+      if (task.lead && m.mode==='build' && proposal.work) proposal.lines=groupWorkspaceWork(proposal.work,m.modules);
       if (!selected) throw new Error('主 Agent 选用的能力与工作区目录不符。');
       if (!driverById(selected.id).validateRunId(m.nativeRunId)) throw new Error('能力输入不匹配原生运行编号。');
       if (m.mode === 'build' && (new Set(proposal.lines.map(l => l.moduleId)).size !== m.modules.length ||
@@ -165,14 +206,20 @@ export function createMultiFlow({ db, get, list, save, schedule, executor, resol
       return waitForReview(task.id, 'team_review', proposal.summary);
     }
     if (m.mode === 'reuse') throw new Error('复用任务缺少已确认的执行动作。');
+    if (task.lead && !m.history.some(h=>h.kind==='approved' && h.phase==='team_review'))
+      throw new Error('工作区提案尚未确认，不能生成分线实施方案。');
     const parts = contractParts(contract, m.modules);
     await parallelLines(task, m.lines.filter(line => !line.plan), async (line, module) => {
-      updateLine(task.id, line.moduleId, target => { target.state = 'planning'; target.error = null; });
+      updateLine(task.id, line.moduleId, target => { target.state = 'planning'; target.error = null; delete target.problem; });
       const lineTask = {...task,description:brief.body};
       const args = argsFor(task, module, signal, id => updateLine(task.id, module.id, target => {target.planThreadId = id;}),
-        context(lineTask, line, parts));
-      const plan = await executor.plan(args);
-      updateLine(task.id, module.id, target => Object.assign(target, {plan, state:'planned',
+        context(lineTask, line, parts,true));
+      const team=teamFor(lineTask,line,parts,signal);
+      const perform=discussion=>executor.plan({...args,contributors:line.contributors || (team && [team.self]),discussion});
+      const result=team ? await coordinate(team,perform) : await perform();
+      if (team) requireResolution(result,team.self);
+      const {assignments,ask,issue,needsLead,...plan} = result;
+      updateLine(task.id, module.id, target => Object.assign(target, {plan, ...(task.lead ? {assignments:assignments || []}:{}), state:'planned',
         plannedRevision:m.revision, inputDigest:digest(lineContract(parts,module.id))}));
     });
     const current = getMulti(task.id);
@@ -198,7 +245,8 @@ export function createMultiFlow({ db, get, list, save, schedule, executor, resol
         await work(line, task.multi.modules.find(module => module.id === line.moduleId));
       } catch (error) {
         updateLine(task.id, line.moduleId, target => Object.assign(target,
-          {state:'blocked', error:error.message, failureTests:error.tests || []}));
+          {state:'blocked', error:error.message, failureTests:error.tests || [],
+            ...(task.lead ? {needsLead:Boolean(error.needsLead || error.tests?.length),problem:error.problem} : {})}));
         throw error;
       }
     }));
@@ -216,8 +264,12 @@ export function createMultiFlow({ db, get, list, save, schedule, executor, resol
       const args = argsFor(task, module, signal, id => updateLine(task.id, module.id, t => {t.implementationThreadId = id;}),
         context({...task,description:brief.body},line,parts));
       const worktree = join(stateDir, 'worktrees', args.task.id, String(attempt));
-      updateLine(task.id, module.id, target => Object.assign(target, {attempt, worktree, state:'implementing', error:null, startedAt:stamp()}));
-      const candidate = await executor.implement({ ...args, worktree, plan:line.plan });
+      updateLine(task.id, module.id, target => Object.assign(target, {attempt, worktree, state:'implementing', error:null, problem:undefined, startedAt:stamp()}));
+      const override=task.lead?.assignments.filter(a=>a.moduleId===module.id);
+      const staffing=task.lead && {assignments:override.length ? override : line.assignments || [],
+        review:task.lead.review || m.proposal.review};
+      const team=teamFor({...task,description:brief.body},line,parts,signal);
+      const candidate = await executor.implement({ ...args, worktree, plan:line.plan,staffing,team });
       assertCandidate(line.plan,args.baseline,candidate);
       updateLine(task.id, module.id, target => Object.assign(target, {candidate, state:'candidate', finishedAt:stamp()}));
     });
@@ -256,6 +308,11 @@ export function createMultiFlow({ db, get, list, save, schedule, executor, resol
               }
               Object.assign(data,{next:'plan',phase:'planning',qa:null,review:null,presentation:null,compatibility:null,manifest:null});
             },{status:'queued',approvedVersion:null,approvedAt:null,error:null});
+            if (task.lead) {
+              const returned=getMulti(task.id);
+              returned.lead.assignments=[];
+              persist(returned,leadReturn(returned,'独立验收退回 '+affected.join('、')+'，请核对待修订的工程。','qa'));
+            }
             return;
           }
         }
@@ -330,7 +387,7 @@ export function createMultiFlow({ db, get, list, save, schedule, executor, resol
       return {bytes:await driver.readTrace({stateDir,runId:m.qa.runId,expectedDigest:m.qa.trace.sha256}),sha256:m.qa.trace.sha256};
     },
     async directory() { return {workspaces:spaces.list(),capabilities:await catalog(),defaultContract:defaultDriver.defaultContract(),drivers:driverChoices()}; },
-    async create(input, project, title, description, modelPolicy) {
+    async create(input, project, title, description, modelPolicy, automatic=false) {
       if (!['build','reuse','auto'].includes(input.mode ?? 'build')) invalid(400,'工作区执行模式无效。');
       const space = await spaces.bind(input,project);
       const mode = input.mode ?? 'build';
@@ -361,6 +418,7 @@ export function createMultiFlow({ db, get, list, save, schedule, executor, resol
         phase:'planning', next:'plan', capabilityId:id, sourceTaskId:source?.sourceTaskId,sourceRunId:source?.runId,
         nativeRunId:input.nativeRunId || null, proposal:null, lines:[], documents:[], history:[]};
       const seed = await bindExperience({id:randomUUID(),route:'multi', project,title,description,multi,modelPolicy,
+        ...(automatic ? {lead:newLead(true)} : {}),
         status:'queued',createdAt:stamp(),plan:null,planVersion:0,approvedVersion:null,attempt:0},input);
       stopSignal().throwIfAborted();
       space.register();
@@ -389,6 +447,16 @@ export function createMultiFlow({ db, get, list, save, schedule, executor, resol
         else if (next === 'build') await build(task,signal);
         else await integrate(task,signal);
       } catch (e) {
+        if (task.lead && !signal.aborted) {
+          const latest=getMulti(task.id);
+          if (latest.multi.lines.some(l=>l.state==='blocked' && l.needsLead) ||
+              (latest.multi.next==='integrate' && (latest.multi.review?.assessment==='needs_review' || latest.multi.qa?.status==='failed'))) {
+            try {
+              persist(latest,leadReturn(latest,e.message.slice(0,4000)));
+              return;
+            } catch (repeat) { e=repeat; }
+          }
+        }
         update(task.id, m => {m.phase='blocked';history(m,'blocked',{reason:e.message,next:m.next});}, {status:'blocked',error:e.message});
       }
     },
@@ -433,6 +501,10 @@ export function createMultiFlow({ db, get, list, save, schedule, executor, resol
         Object.assign(line,{state:'pending',plan:null,candidate:null,worktree:null,planThreadId:null,implementationThreadId:null,error:null});
       }
       Object.assign(m,{revision:version+1, contract, qa:null,review:null,presentation:null,compatibility:null,manifest:null,phase:'planning',next:'plan'});
+      if (task.lead) {
+        task.lead.assignments=task.lead.assignments.filter(a=>!affected.includes(a.moduleId));
+        task.lead.revision++;
+      }
       const updated=persist(task,{status:'queued',approvedVersion:null,approvedAt:null,candidate:null,error:null,plan:null});
       schedule(); return updated;
     },

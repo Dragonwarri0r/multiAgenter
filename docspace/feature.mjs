@@ -23,6 +23,10 @@ function documents(task) {
     if (design) add('设计源稿', design, api + '/designs/' + design.version + '/source');
     if (plan) add('技术方案', plan, api + '/documents/technical-plan/' + plan.version);
   }
+  if (task.lead) for (const pin of task.plan?.inputs || []) {
+    if (pin.kind==='product') add('需求',pin,api+'/documents/requirement/'+pin.version);
+    if (pin.kind==='design') add('设计源稿',pin,api+'/designs/'+pin.version+'/source');
+  }
   for (const doc of task.multi?.documents || []) {
     add(({brief:'需求简报', contract:'共享接口', integration:'集成清单'})[doc.kind] || doc.kind,
       doc, api + '/workspace-documents/' + doc.kind + '/' + doc.version);

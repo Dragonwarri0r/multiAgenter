@@ -131,7 +131,9 @@ function updateDeliveryForm() {
   const route=byId('delivery-route').value;
   form.elements.title.required=route!=='auto';
   form.elements.title.placeholder=route==='auto'?'选填，默认取需求首行':'这次要交付什么？';
-  byId('route-help').hidden=route!=='auto';
+  const help=byId('route-help');
+  help.dataset.autoHint ??= help.textContent;
+  help.hidden=route!=='auto';
   byId('delivery-checks').hidden=!['quick','standard','auto'].includes(route);
   const auto=route==='auto' && !androidHandoffSelected();
   const holder=byId('auto-bindings');
@@ -140,7 +142,6 @@ function updateDeliveryForm() {
   holder.replaceChildren();
   api('/api/delivery/options').then(async available=>{
     if (ticket!==deliverySelection) return;
-    const help=byId('route-help');
     const routes=byId('delivery-route');
     const device=routes.querySelector?.('option[value="android-qa"]');
     const states=available.routes || {};
@@ -157,7 +158,7 @@ function updateDeliveryForm() {
     const reason=androidHandoffSelected() && !available.android ? '真机登记已失效，请恢复登记或取消真机交接。' : states[route]?.reason;
     help.hidden=route!=='auto' && !reason;
     const unavailable=[...new Set(Object.values(states).map(s=>s.reason).filter(Boolean))];
-    help.textContent=reason || ['已检测到 '+available.tools.join(' / '),...unavailable].join(' · ');
+    help.textContent=reason || [auto && help.dataset.autoHint,'已检测到 '+available.tools.join(' / '),...unavailable].filter(Boolean).join(' · ');
     if (!auto) return;
     const preset=available.android;
     if (preset) holder.append(wsButton(preset.name+' · 真机计划',async()=>{
@@ -186,3 +187,154 @@ document.addEventListener('DOMContentLoaded',()=>{
   byId('android-handoff').addEventListener('change',updateDeliveryForm);
   form.addEventListener('reset',()=>queueMicrotask(updateDeliveryForm));
 });
+
+const leadDrafts = new Map();
+const leadIssueNames={boundary:'职责不清',input:'缺少输入',capability:'能力不足',scope:'范围或约定有变'};
+const leadBriefNames={boundary:'职责边界',needs:'需要上游提供',handoff:'交给下游',guidance:'本轮指导'};
+const leadMemberName=node=>[node.moduleId,node.owner,node.id].filter(Boolean).join(' · ');
+function appendLeadBrief(box,node) {
+  for (const [key,label] of Object.entries(leadBriefNames)) {
+    if (node[key]) box.append(element('p','doc-body',label+'　'+node[key]));
+  }
+}
+function appendLeadDecision(panel,item) {
+  for (const problem of item.problems || []) {
+    panel.append(element('p','item-warn',leadMemberName(problem)+' · '+(leadIssueNames[problem.issue] || '需要协调')));
+  }
+  panel.append(element('p','doc-body',item.summary));
+  if (item.reason) panel.append(element('p','field-help',item.reason));
+}
+// Show recorded evidence, even when the latest proposal has changed the staffing.
+// A selected prefix alone does not prove that restoration or verification succeeded.
+function appendRecoveryLog(box,runs) {
+  box.append(element('summary','','实施断点 · '+runs.length+' 条记录'));
+  for (const run of runs.slice().reverse()) {
+    const title=run.attempt ? '第 '+run.attempt+' 次执行' : '恢复决定';
+    const selected=run.prefix.length ? '选择复用 '+run.prefix.length+' 段'+(run.acceptDraft?'（含草稿）':'') : '从基线开始';
+    const state={pending:'待执行',running:'执行中',rejected:'选择已拒绝',superseded:'已被替换',
+      interrupted:'执行中断',failed:'未生成候选',succeeded:'已生成候选'}[run.state];
+    box.append(element('p','',[title,selected,state].filter(Boolean).join(' · ')));
+    if (run.reason) box.append(element('p','field-help',run.reason));
+    for (const node of run.nodes || []) {
+      const origin='来自第 '+node.attempt+' 次执行';
+      const status=node.state==='draft'?'草稿':'已完成';
+      box.append(element('p','field-help',[leadMemberName(node),origin,status].join(' · ')));
+    }
+    if (run.tests?.length) {
+      const passed=run.tests.filter(t=>t.passed===true).length;
+      box.append(element('p',passed===run.tests.length?'field-help':'item-warn',
+        '已执行自测 '+run.tests.length+' 条，通过 '+passed+' 条'));
+    }
+    if (run.review) box.append(element('p','doc-body','只读复核　'+run.review.summary));
+    if (['failed','rejected'].includes(run.state) && run.error) box.append(element('p','error',run.error));
+  }
+}
+function renderLead(task,content,expanded) {
+  const {lead,id}=task;
+  const panel=section('主 Agent · 本次安排');
+  function disclosure(key) {
+    const box=element('details','review-node');
+    box.dataset.leadKey=id+'/'+key;
+    box.open=expanded?.has(box.dataset.leadKey) || false;
+    return box;
+  }
+  const latest=lead.history.at(-1);
+  if (latest) appendLeadDecision(panel,latest);
+  const states={queued:'待派工',running:'执行中',done:'已完成',review:'待确认',blocked:'受阻',superseded:'已被替换',returned:'交回主 Agent'};
+  for (const job of lead.work) {
+    const row=disclosure(job.id);
+    row.open ||= ['review','blocked'].includes(job.state);
+    row.append(element('summary','',[job.id,job.owner,states[job.state],leadIssueNames[job.issue]].filter(Boolean).join(' · ')),
+      element('p','',job.goal));
+    if (job.modules.length) row.append(element('p','field-help',job.modules.join(' · ')));
+    if (job.inputs?.length) row.append(element('p','field-help','固定输入　'+job.inputs.join('、')));
+    appendLeadBrief(row,job);
+    if (job.summary) row.append(element('p','doc-body',job.summary));
+    if (job.error) row.append(element('p','error',job.error));
+    if (job.threadId) row.append(element('p','field-help','会话 '+job.threadId));
+    if (job.kind==='product' && job.artifact) {
+      row.append(element('pre','doc-body',job.artifact.body),documentLink(task,job.artifact));
+    } else if (job.kind==='design' && job.artifact) {
+      const base='/api/tasks/'+encodeURIComponent(id)+'/designs/'+job.version;
+      const link=element('a','design-source','下载设计源稿 v'+job.version);
+      link.href=base+'/source';
+      const image=element('img','design-preview');
+      image.src=base+'/preview'; image.alt='设计预览 v'+job.version;
+      row.append(link,image);
+    }
+    if (job.state==='review' && lead.pending==='review') {
+      const accept=element('button','secondary','确认此产物 v'+job.version);
+      accept.type='button';
+      accept.addEventListener('click',()=>runAction(task,'confirm-work',{revision:lead.revision,jobId:job.id}));
+      row.append(accept);
+    }
+    panel.append(row);
+  }
+  const rows=task.multi ? task.multi.lines.flatMap(line=>{
+    const override=lead.assignments.filter(r=>r.moduleId===line.moduleId);
+    if (override.length) return override;
+    if (line.assignments?.length && line.plan) return line.assignments;
+    return (line.contributors || []).map(c=>({...c,moduleId:line.moduleId}));
+  }) : lead.assignments;
+  for (const row of rows) {
+    const title=[row.moduleId,row.owner,row.steps ? '步骤 '+row.steps.map(n=>n+1).join('、') : row.objective].filter(Boolean).join(' · ');
+    if (!Object.keys(leadBriefNames).some(key=>row[key])) {
+      panel.append(element('p','field-help',title));
+      continue;
+    }
+    const detail=disclosure('assignment/'+title);
+    detail.append(element('summary','',title));
+    appendLeadBrief(detail,row);
+    panel.append(detail);
+  }
+  if (lead.review || task.multi?.proposal?.review) panel.append(element('p','field-help','提交前另开只读会话复核。'));
+  const runs=lead.history.map(item=>item.recovery).filter(Boolean);
+  const hasCheckpoints=runs.some(run=>run.nodes?.length);
+  if (hasCheckpoints) {
+    const log=disclosure('recovery');
+    appendRecoveryLog(log,runs);
+    panel.append(log);
+  }
+  if (lead.exchanges?.length) {
+    const log=disclosure('exchanges');
+    log.append(element('summary','','节点对话 · '+lead.exchanges.length+' 次'));
+    for (const event of [...lead.exchanges].reverse()) {
+      const entry=element('p','field-help',leadMemberName(event.from)+' → '+leadMemberName(event.to)+' · '+
+        (event.escalated ? '交回主 Agent' : '已直接答复'));
+      entry.append(timeNode(event.at));
+      log.append(entry,element('p','doc-body','问　'+event.question),element('p','doc-body','答　'+event.answer));
+    }
+    panel.append(log);
+  }
+  if (lead.history.length>1) {
+    const log=disclosure('history');
+    log.append(element('summary','','安排变化与补充情况'));
+    for (const item of lead.history.slice(0,-1).reverse()) {
+      const entry=element('div');
+      entry.append(timeNode(item.at),element('span','field-help',item.kind==='user'?' · 用户补充':''));
+      appendLeadDecision(entry,item);
+      for (const row of item.assignments || []) {
+        if (row.guidance) entry.append(element('p','field-help',row.owner+' · 本轮指导　'+row.guidance));
+      }
+      log.append(entry);
+    }
+    panel.append(log);
+  }
+  if (!task.candidate && !task.candidateCheckpoint && task.status!=='delivered' && (task.multi?.phase!=='integration' || lead.pending)) {
+    const label=element('label','','补充情况');
+    const input=element('textarea');
+    input.id='lead-note';
+    input.rows=2; input.maxLength=4000;
+    input.placeholder='补充新发现、调整要求，或让主 Agent 继续';
+    input.value=leadDrafts.get(id) || '';
+    const send=element('button','secondary','交回主 Agent');
+    send.type='button'; send.disabled=!input.value.trim();
+    input.addEventListener('input',()=>{leadDrafts.set(id,input.value);send.disabled=!input.value.trim();});
+    send.addEventListener('click',()=>runAction(task,'replan',{revision:lead.revision,note:input.value.trim()}));
+    label.append(input);
+    if (hasCheckpoints) label.append(element('span','field-help',
+      (task.status==='blocked'?'按原要求继续请使用「重试任务」。':'')+'提交补充情况会使原断点失效。'));
+    panel.append(label,send);
+  }
+  content.append(panel);
+}

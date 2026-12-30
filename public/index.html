@@ -92,7 +92,7 @@
     <form id="create-form">
       <div class="form-body">
         <label>交付流程<select name="route" id="delivery-route"><option value="auto">自动 · 主 Agent 根据需求选路</option><option value="quick">快速交付 · 直接审技术方案</option><option value="standard">标准功能 · 组队、需求、设计与实施</option><option value="android-qa" disabled hidden>Android 真机验收 · AEC 测试结果恢复</option><option value="multi">工作区 · 跨工程交付与复用</option></select></label>
-        <p id="route-help" class="field-help">小改动直接审方案。涉及需求与交互取舍时，先审组队提案。</p>
+        <p id="route-help" class="field-help">主 Agent 可直接答复、按需派工或提交实施方案。实施前需要你确认方案。</p>
         <label id="android-handoff-toggle" class="handoff-toggle" hidden><input type="checkbox" id="android-handoff" disabled aria-controls="android-handoff-options">交接给 TestManager 真机验收</label>
         <div id="android-handoff-options" class="handoff-options" hidden>
           <label>试点工程<select id="android-handoff-project" disabled></select></label>

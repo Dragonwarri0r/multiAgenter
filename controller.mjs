@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createTaskQueue } from './src/core/queue.mjs';
+import { automaticQuickRoute, automaticSingleRepo, quickAttemptHistory } from './src/core/recovery.mjs';
 import { openTasks } from './src/adapters/sqlite/tasks.mjs';
 import { basename, resolve } from 'node:path';
 import { createStandardFlow, standardWorkflow } from './p2/workflow.mjs';
@@ -16,6 +17,7 @@ import { createProjectRegistry } from './projects/registry.mjs';
 import { acceptPlan, contractFor, reviseObservation, summary } from './delivery/contract.mjs';
 import { candidateChanges, replayFrameAverage, verifyRun } from './delivery/qa.mjs';
 import { createQuickFlow } from './src/workflows/quick.mjs';
+import { createLeadFlow, newLead } from './src/workflows/lead.mjs';
 import { installedTools, supportedTools, checkRoute, routeAvailability } from './src/app/capabilities.mjs';
 import { availableTools } from './delivery/routing.mjs';
 import { deliveryRecord } from './delivery/receipts.mjs';
@@ -132,6 +134,8 @@ export function createController({ stateDir, executor: suppliedExecutor, sdkClie
     requirePilot:task => handoff.requirePilot(task),
     discoverTools:suppliedExecutor ? null : task => availableTools(stateDir,task),
   });
+  const lead = createLeadFlow({get,save,schedule,executor,control,stopSignal,runTimeoutMs,RequestError,
+    discoverTools:suppliedExecutor ? null : task=>availableTools(stateDir,task)});
 
   function waitForDevice(task) {
     const timer = setTimeout(() => {
@@ -196,14 +200,25 @@ export function createController({ stateDir, executor: suppliedExecutor, sdkClie
     async execute(task, signal) {
       try { await projects.recheck(task); }
       catch (e) {
-        if (!signal.aborted) save(task,{status:'blocked',error:e.message});
+        if (!signal.aborted && (!task.lead || get(task.id).lead.revision===task.lead.revision)) {
+          // Preflight can fail before the first routing decision or a later quick attempt.
+          const unstarted=['auto','quick'].includes(task.route) && automaticSingleRepo(task);
+          const stopped=unstarted ? {executionStop:{at:now(),previousStatus:'queued',stage:'preflight'}} : {};
+          save(task,{...stopped,status:'blocked',error:e.message});
+        }
         return;
       }
       signal.throwIfAborted();
       if (task.androidHandoff && (task.candidate || task.candidateCheckpoint)) return continueHandoff(task);
-      if (task.route === 'multi') return multi.execute(task);
-      if (task.route === 'standard') return standard.execute(task);
-      return executeQuick(task);
+      const dispatch = () => {
+        if (task.lead?.pending) return lead.execute(task);
+        if (task.route === 'multi') return multi.execute(task);
+        if (task.route === 'standard') return standard.execute(task);
+        return executeQuick(task);
+      };
+      if (!task.lead) return dispatch();
+      if (get(task.id).lead.revision!==task.lead.revision) return;
+      return lead.run(task,dispatch);
     },
   });
   function schedule() { queue.schedule(); }
@@ -270,6 +285,7 @@ export function createController({ stateDir, executor: suppliedExecutor, sdkClie
     resumeExecution() { control.resume(isBusy()); schedule(); return executionState(); },
     list:() => list().map(task => project(multi.project(task))), get:id => project(get(id)), workspaceHistory:multi.historical,retestIntegration:multi.retest,refreshWorkspaceAcceptance:multi.refreshAcceptance, workspaceTrace:multi.trace, workspaceDirectory:multi.directory, reviseContract:multi.revise, readWorkspaceDocument:multi.readPinned,
     confirm:(...args)=>projectHandoff(standard.confirm(...args)), reviseDesign:(...args)=>projectHandoff(standard.reviseDesign(...args)),
+    replan:(...args)=>projectHandoff(lead.replan(...args)), confirmWork:(...args)=>projectHandoff(lead.confirm(...args)),
     startAndroidRun:android.start, readAndroidArtifact:android.artifact, discoverAndroidDevices:android.discoverDevices,
     androidHandoffOptions:handoff.options, readAndroidHandoffManifest:handoff.readPinned,
     projectLibrary:() => libraryRecords(stateDir),
@@ -344,7 +360,7 @@ export function createController({ stateDir, executor: suppliedExecutor, sdkClie
       }
       if (multiRoute) {
         if (pilot || input.requireIndependentQA || input.deviceChecks) throw new RequestError(409,'多工程真机要求请绑定对应的独立集成计划。');
-        return multi.create(input.route==='auto'?{...input,route:'multi',mode:'auto'}:input, projectName, title, description, modelPolicy);
+        return multi.create(input.route==='auto'?{...input,route:'multi',mode:'auto'}:input, projectName, title, description, modelPolicy, input.route==='auto' || input.mode==='auto');
       }
       const directory = field(pilot?.workspace ?? input.workspace, '工程目录', 4096);
       const route = input.route ?? 'quick';
@@ -368,6 +384,7 @@ export function createController({ stateDir, executor: suppliedExecutor, sdkClie
         ...(pilot ? {androidHandoff:handoff.initial(pilot,input,baselineSource)} : {}), createdAt:now()}, input);
       if (closed) throw new RequestError(503, '控制进程正在关闭。');
       const task = save(seed, {
+        ...(route==='auto'?{lead:newLead()}:{}),
         ...(route!=='android-qa'?{delivery:contractFor(seed,input,tools)}:{}),
         ...(route === 'standard' ? { workflow: standardWorkflow() } : {}),
         ...(route === 'android-qa' ? { qa:await android.baseState(input.qaProfile) } : {}),
@@ -380,6 +397,7 @@ export function createController({ stateDir, executor: suppliedExecutor, sdkClie
     },
     approve(id, planVersion, actor) {
       const task = get(id);
+      if (task.lead?.pending) throw new RequestError(409,'主 Agent 正在处理或等待补充信息，请先核对当前工作。');
       if (task.androidHandoff && task.route !== 'android-qa') handoff.requirePilot(task);
       if (task.route === 'android-qa') throw new RequestError(409, 'Android 任务需提交固定候选 APK 进行独立验收。');
       if (task.route === 'multi') return multi.approve(id, planVersion, actor);
@@ -420,7 +438,8 @@ export function createController({ stateDir, executor: suppliedExecutor, sdkClie
         tests: task.failureTests, endedAt: task.updatedAt };
       const changes = task.approvedVersion === null ? { planThreadId: null } : { implementationThreadId: null };
       const queued = save(task, { ...changes, status: 'queued', error: null, worktree: null, failureTests: [],
-        previousAttempts: [...task.previousAttempts, previous] });
+        ...(automaticQuickRoute(task) ? {previousAttempts:quickAttemptHistory(task),executionStop:null,rejectedRecoveryAttempt:undefined}
+          : {previousAttempts:[...task.previousAttempts, previous]}) });
       schedule();
       return projectHandoff(queued);
     },
@@ -433,7 +452,7 @@ export function createController({ stateDir, executor: suppliedExecutor, sdkClie
   };
   const create = api.create;
   api.create = async (...args) => control.run(() => create(...args));
-  for (const key of ['approve','retry','confirm','reviseDesign','reviseContract','reviseAcceptance','refreshWorkspaceAcceptance','retestIntegration','archive']) {
+  for (const key of ['approve','retry','confirm','confirmWork','replan','reviseDesign','reviseContract','reviseAcceptance','refreshWorkspaceAcceptance','retestIntegration','archive']) {
     const action = api[key];
     api[key] = (...args) => control.run(() => action(...args));
   }

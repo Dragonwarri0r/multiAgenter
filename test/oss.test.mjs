@@ -136,6 +136,7 @@ test('Git 忽略私有数据和制品，所有公开文件及配置示例均可�
     'test/android-handoff.test.mjs','test/support/android-handoff-docspace.mjs','test/p3-demo.test.mjs',
     'test/p4-flow.test.mjs','test/project.test.private.mjs','test/artifacts/result.json','.netrc','.git-credentials',
     'test/evidence/log.json','receipts/result.json','test/deliveries/id.json','worktrees/project/a.js','baselines/one/a.js',
+    'baselines/task/base/.git/refs/multiagenter/recovery/node','.multiagenter/state/worktrees/task/2/source.js',
     'deliveries/one.json','data/task.json','evidence/result.json','.multiagenter-data.json',
     '.codex/config.toml','.docspace-config/settings.ini','.docspace/worksets/task/index.md','docspace/blueprint/.docspace/draft.md',
     'settings/credentials.json','cloud.env','video.mov','auth.json','secrets.yml','sample.opus',
